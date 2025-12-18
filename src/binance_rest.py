@@ -66,6 +66,32 @@ class BinanceREST:
         params = {"symbol": symbol} if symbol else None
         return await self._public("GET", "/api/v3/exchangeInfo", params=params)
 
+    async def klines(self, symbol: str, interval: str, limit: int = 200) -> list[dict]:
+        """
+        Fetch historical klines (candlestick data) for backfill.
+        
+        Returns list of candle dicts with: open_time, close_time, open, high, low, close, volume
+        """
+        params = {"symbol": symbol, "interval": interval, "limit": limit}
+        logger.info(f"Fetching {limit} historical klines for {symbol} ({interval})")
+        data = await self._public("GET", "/api/v3/klines", params=params)
+        
+        candles = []
+        for k in data:
+            candles.append({
+                "symbol": symbol,
+                "open_time": int(k[0]),
+                "open": float(k[1]),
+                "high": float(k[2]),
+                "low": float(k[3]),
+                "close": float(k[4]),
+                "volume": float(k[5]),
+                "close_time": int(k[6]),
+            })
+        
+        logger.info(f"✓ Fetched {len(candles)} candles for {symbol}")
+        return candles
+
     async def create_order(self, **params):
         return await self._signed("POST", "/api/v3/order", params=params)
 

@@ -1,6 +1,16 @@
 # Binance Spot Trading Bot
 
-A trend-following spot trading bot for Binance testnet using EMA crossovers and ATR-based risk management.
+A trend-following spot trading bot for Binance testnet using EMA crossovers and ATR-based risk management with **intelligent portfolio allocation**.
+
+## Features
+
+- ✅ **EMA Crossover Strategy** - EMA(9)/EMA(21) with ATR volatility filter
+- ✅ **Portfolio Allocation** - Prevents all-in trades, supports parallel BTC+ETH
+- ✅ **Cash Tracking** - Proper equity and exposure management
+- ✅ **State Persistence** - Resume after restart without losing positions
+- ✅ **Candle Backfill** - Indicators ready immediately on startup
+- ✅ **Risk Management** - Per-trade risk, daily loss limits, cooldowns
+- ✅ **Live Dashboard** - Streamlit visualization
 
 ## Setup Instructions
 
@@ -39,11 +49,43 @@ streamlit run src/dashboard.py
 ## Configuration
 
 Edit `config.yaml` to adjust:
-- Trading symbols
-- Timeframe (15m default)
-- Risk parameters
-- Strategy parameters
-- Execution settings (dry_run: true/false)
+
+### Symbols & Interval
+```yaml
+symbols: ["BTCUSDT", "ETHUSDT"]
+interval: "1m"  # or "5m", "15m", "1h"
+```
+
+### Portfolio Allocation (prevents all-in)
+```yaml
+portfolio:
+  reserve_cash_pct: 0.15          # Keep 15% USDT as reserve
+  max_total_exposure_pct: 0.80    # Max 80% equity invested
+  per_symbol_exposure_pct: 0.40   # Max 40% per symbol
+  max_open_positions: 2           # BTC + ETH simultaneously
+  max_order_notional_usdt: 80.0   # Hard cap per order
+  min_stop_pct: 0.0025            # Min 0.25% stop distance
+```
+
+### Risk Settings
+```yaml
+risk:
+  risk_pct_per_trade: 0.0075  # 0.75% of equity risked
+  daily_loss_limit_pct: 0.02  # Stop at -2% daily
+  max_trades_per_day: 8
+  cooldown_candles: 2
+```
+
+### Strategy Parameters
+```yaml
+strategy:
+  ema_fast: 9
+  ema_slow: 21
+  atr_len: 14
+  atr_stop_mult: 1.2
+  atr_tp_mult: 1.8
+  atr_pct_filter: 0.002  # 0.20% ATR filter
+```
 
 ## Logging
 
@@ -51,24 +93,35 @@ The bot includes comprehensive logging with emojis for easy monitoring:
 - 🤖 Bot startup and configuration
 - 📊 Real-time candle processing
 - 🎯 Entry/exit signals
-- 💰 Position sizing calculations
+- 💰 Position sizing calculations (with allocation caps)
 - 🔵 Dry run trades
 - 🟢🔴 Live trades
 - ⚠️ Risk limit warnings
 
 See `LOGGING_GUIDE.md` for detailed logging documentation.
 
+## State Persistence
+
+The bot saves state to `data/state.json` after every candle/trade:
+- Cash balance
+- Open positions (with entry, stop, TP)
+- Cooldown counters
+- Trades today counter
+
+**On restart:** State is automatically restored and 200 historical candles are backfilled so indicators are ready immediately.
+
 ## Important Notes
 
-- **Start with dry_run: true** to validate the strategy without placing real orders
-- The bot only trades LONG positions (no shorting in spot market)
-- Uses 0.75% risk per trade with proper position sizing
-- Implements ATR-based stop loss and take profit levels
-- Includes cooldown periods after exits to avoid overtrading
+- **Start with dry_run: true** to validate the strategy
+- The bot only trades LONG positions (spot market)
+- ATR% filter is applied only to entries, not exits
+- LOT_SIZE filter is preferred over MARKET_LOT_SIZE
+- Cash is tracked separately from equity for proper allocation
 
 ## CSV Output Files
 
 The bot creates a `data/` directory with:
 - `candles_SYMBOL_INTERVAL.csv` - Candle data with indicators
-- `trades.csv` - All executed trades
+- `trades.csv` - All executed trades with PnL
 - `status.csv` - Latest position status for dashboard
+- `state.json` - Persistent state for restart recovery

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import os
 import time
+import json
 import logging
 import pandas as pd
 
@@ -17,7 +18,7 @@ CANDLE_FIELDS = [
     "ema_fast","ema_slow","atr","atr_pct",
     "signal",
     "pos_state","entry","stop","tp",
-    "equity","unrealized_pnl"
+    "equity","unrealized_pnl","cash_usdt"
 ]
 
 TRADE_FIELDS = [
@@ -29,7 +30,7 @@ TRADE_FIELDS = [
     "notional_usdt",
     "reason",
     "entry","stop","tp",
-    "equity_after"
+    "equity_after","cash_after"
 ]
 
 STATUS_FIELDS = [
@@ -39,8 +40,10 @@ STATUS_FIELDS = [
     "entry","stop","tp",
     "last_price",
     "equity",
+    "cash_usdt",
     "trades_today"
 ]
+
 
 class Trader:
     def __init__(self, rest, cfg: dict):
@@ -54,10 +57,13 @@ class Trader:
             for s in cfg["symbols"]
         }
 
-        # Internal bankroll (even if testnet has more)
-        self.equity = float(cfg["starting_bankroll_usdt"])
-        self.daily_start_equity = self.equity
+        # Cash tracking (separate from equity for proper allocation)
+        self.cash_usdt = float(cfg["starting_bankroll_usdt"])
+        self.daily_start_equity = self.cash_usdt
         self.trades_today = 0
+
+        # Track last known price for each symbol (for equity calculation)
+        self.last_price: dict[str, float] = {s: 0.0 for s in cfg["symbols"]}
 
         self.pos = {
             s: {"state": "FLAT", "qty": 0.0, "entry": None, "stop": None, "tp": None}
@@ -65,6 +71,104 @@ class Trader:
         }
         self.cooldown = {s: 0 for s in cfg["symbols"]}
         self.filters: dict[str, dict] = {}
+        
+        # State persistence path
+        self.state_path = os.path.join(self.data_dir, "state.json")
+        
+        # Try to load existing state
+        self._load_state()
+
+    def _state_path(self) -> str:
+        return os.path.join(self.data_dir, "state.json")
+
+    def _save_state(self):
+        """Save current state to JSON for restart recovery."""
+        state = {
+            "cash_usdt": self.cash_usdt,
+            "daily_start_equity": self.daily_start_equity,
+            "trades_today": self.trades_today,
+            "last_price": self.last_price,
+            "positions": self.pos,
+            "cooldown": self.cooldown,
+            "last_save_ts": int(time.time() * 1000),
+        }
+        try:
+            with open(self.state_path, "w", encoding="utf-8") as f:
+                json.dump(state, f, indent=2)
+            logger.debug("💾 State saved to state.json")
+        except Exception as e:
+            logger.error(f"Failed to save state: {e}")
+
+    def _load_state(self):
+        """Load state from JSON if exists (for restart recovery)."""
+        if not os.path.exists(self.state_path):
+            logger.info("📭 No existing state found, starting fresh")
+            return False
+        
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+            
+            self.cash_usdt = float(state.get("cash_usdt", self.cash_usdt))
+            self.daily_start_equity = float(state.get("daily_start_equity", self.daily_start_equity))
+            self.trades_today = int(state.get("trades_today", 0))
+            self.last_price = state.get("last_price", self.last_price)
+            self.cooldown = state.get("cooldown", self.cooldown)
+            
+            # Restore positions
+            saved_pos = state.get("positions", {})
+            for sym in self.cfg["symbols"]:
+                if sym in saved_pos:
+                    self.pos[sym] = saved_pos[sym]
+            
+            last_save = state.get("last_save_ts", 0)
+            age_minutes = (time.time() * 1000 - last_save) / 60000
+            
+            logger.info(f"📥 State restored from state.json (age: {age_minutes:.1f} minutes)")
+            logger.info(f"  Cash: ${self.cash_usdt:.2f} | Trades today: {self.trades_today}")
+            for sym in self.cfg["symbols"]:
+                p = self.pos[sym]
+                if p["state"] == "LONG":
+                    logger.info(f"  {sym}: LONG qty={p['qty']:.6f} entry=${p['entry']:.2f} stop=${p['stop']:.2f} tp=${p['tp']:.2f}")
+            
+            return True
+        except Exception as e:
+            logger.warning(f"Failed to load state: {e}, starting fresh")
+            return False
+
+    def _compute_equity(self) -> float:
+        """
+        Compute total equity = cash + sum of open position values (mark-to-market).
+        """
+        equity = self.cash_usdt
+        for sym in self.cfg["symbols"]:
+            p = self.pos[sym]
+            if p["state"] == "LONG" and p["qty"] > 0:
+                price = self.last_price.get(sym, p["entry"]) or p["entry"]
+                equity += p["qty"] * price
+        return equity
+
+    def _compute_total_exposure(self) -> float:
+        """Compute total notional exposure across all open positions."""
+        exposure = 0.0
+        for sym in self.cfg["symbols"]:
+            p = self.pos[sym]
+            if p["state"] == "LONG" and p["qty"] > 0:
+                price = self.last_price.get(sym, p["entry"]) or p["entry"]
+                exposure += p["qty"] * price
+        return exposure
+
+    def _compute_symbol_exposure(self, sym: str) -> float:
+        """Compute notional exposure for a single symbol."""
+        p = self.pos[sym]
+        if p["state"] == "LONG" and p["qty"] > 0:
+            price = self.last_price.get(sym, p["entry"]) or p["entry"]
+            return p["qty"] * price
+        return 0.0
+
+    def _count_open_positions(self) -> int:
+        """Count number of open positions."""
+        return sum(1 for p in self.pos.values() if p["state"] == "LONG")
 
     async def init_filters(self):
         for sym in self.cfg["symbols"]:
@@ -75,18 +179,55 @@ class Trader:
             f = self.filters[sym]
             logger.info(f"  {sym}: step_size={f.get('step_size')}, min_qty={f.get('min_qty')}, min_notional={f.get('min_notional')}")
 
+    async def backfill_candles(self, limit: int = 200):
+        """
+        Fetch historical candles via REST to seed indicator buffers.
+        This avoids the warm-up wait after restart.
+        """
+        interval = self.cfg["interval"]
+        for sym in self.cfg["symbols"]:
+            try:
+                candles = await self.rest.klines(sym, interval, limit=limit)
+                
+                # Add to dataframe (exclude the last candle if it's not closed)
+                for c in candles[:-1]:  # Skip last (potentially open) candle
+                    df = self.frames[sym]
+                    df.loc[len(df)] = [c["open"], c["high"], c["low"], c["close"], c["volume"]]
+                    self.frames[sym] = df
+                    # Update last price
+                    self.last_price[sym] = c["close"]
+                
+                logger.info(f"📊 {sym}: Backfilled {len(self.frames[sym])} candles")
+            except Exception as e:
+                logger.error(f"Failed to backfill {sym}: {e}")
+
     def _can_trade(self, sym: str) -> bool:
         r = self.cfg["risk"]
+        port = self.cfg.get("portfolio", {})
+        
+        # Check max trades per day
         if self.trades_today >= r["max_trades_per_day"]:
             logger.warning(f"❌ {sym}: Max trades per day reached ({self.trades_today}/{r['max_trades_per_day']})")
             return False
+        
+        # Check cooldown
         if self.cooldown[sym] > 0:
             logger.debug(f"⏸️  {sym}: In cooldown ({self.cooldown[sym]} candles remaining)")
             return False
-        dd = (self.equity - self.daily_start_equity) / max(self.daily_start_equity, 1e-9)
+        
+        # Check daily loss limit
+        equity = self._compute_equity()
+        dd = (equity - self.daily_start_equity) / max(self.daily_start_equity, 1e-9)
         if dd <= -r["daily_loss_limit_pct"]:
             logger.warning(f"❌ {sym}: Daily loss limit hit ({dd*100:.2f}% <= {-r['daily_loss_limit_pct']*100:.2f}%)")
             return False
+        
+        # Check max open positions
+        max_positions = port.get("max_open_positions", len(self.cfg["symbols"]))
+        if self._count_open_positions() >= max_positions:
+            logger.warning(f"❌ {sym}: Max open positions reached ({self._count_open_positions()}/{max_positions})")
+            return False
+        
         return True
 
     def _paths(self, sym: str):
@@ -108,6 +249,10 @@ class Trader:
         df.loc[len(df)] = [candle["open"], candle["high"], candle["low"], candle["close"], candle["volume"]]
         self.frames[sym] = df
         
+        # Update last price for equity calculation
+        price = float(candle["close"])
+        self.last_price[sym] = price
+        
         logger.info(f"📈 Processing {sym}: {len(df)} candles in buffer")
 
         if self.cooldown[sym] > 0:
@@ -118,21 +263,15 @@ class Trader:
         out = compute(df, s_cfg["ema_fast"], s_cfg["ema_slow"], s_cfg["atr_len"])
         if out is None:
             logger.debug(f"⏳ {sym}: Not enough data for indicators (need {max(s_cfg['ema_slow'], s_cfg['atr_len']) + 3} candles)")
+            self._save_state()
             return
 
-        price = float(candle["close"])
         sig = out["signal"]
         a = out["atr"]
         atr_pct = out["atr_pct"]
 
-        # Volatility filter
-        original_sig = sig
-        if a is None or atr_pct is None or atr_pct < s_cfg["atr_pct_filter"]:
-            sig = "HOLD"
-            if original_sig != "HOLD":
-                logger.info(f"🔇 {sym}: Signal {original_sig} filtered out (ATR%={atr_pct*100 if atr_pct else 0:.3f}% < {s_cfg['atr_pct_filter']*100:.3f}%)")
-
         p = self.pos[sym]
+        equity = self._compute_equity()
         unreal = self._mark_to_market_unrealized(sym, price)
 
         # Log current state
@@ -140,14 +279,16 @@ class Trader:
             f"📊 {sym} | Price: ${price:.2f} | Signal: {sig} | "
             f"EMA: {out['ema_fast']:.2f}/{out['ema_slow']:.2f} | "
             f"ATR%: {atr_pct*100 if atr_pct else 0:.3f}% | "
-            f"Position: {p['state']} | Equity: ${self.equity:.2f} | uPnL: ${unreal:.2f}"
+            f"Position: {p['state']} | Equity: ${equity:.2f} | Cash: ${self.cash_usdt:.2f} | uPnL: ${unreal:.2f}"
         )
 
         # Exit checks (stop/TP + cross-down)
+        # IMPORTANT: Do NOT apply ATR% filter to exits - we always want to exit when signaled
         if p["state"] == "LONG":
             stop_hit = price <= float(p["stop"])
             tp_hit = price >= float(p["tp"])
-            cross_exit = (sig == "SELL")
+            # Use original signal for exits (SELL crossover), not filtered
+            cross_exit = (out["signal"] == "SELL")
 
             if stop_hit or tp_hit or cross_exit:
                 reason = "STOP" if stop_hit else ("TAKE_PROFIT" if tp_hit else "CROSS_EXIT")
@@ -157,9 +298,12 @@ class Trader:
                 logger.info(f"⏸️  {sym}: Cooldown activated for {self.cooldown[sym]} candles")
                 unreal = 0.0
 
-        # Entry check
+        # Entry check - apply ATR% filter ONLY to entries
         if p["state"] == "FLAT" and sig == "BUY":
-            if self._can_trade(sym):
+            # Apply volatility filter only for entries
+            if a is None or atr_pct is None or atr_pct < s_cfg["atr_pct_filter"]:
+                logger.info(f"🔇 {sym}: BUY signal filtered out (ATR%={atr_pct*100 if atr_pct else 0:.3f}% < {s_cfg['atr_pct_filter']*100:.3f}%)")
+            elif self._can_trade(sym):
                 logger.info(f"🎯 {sym}: Entry signal detected - attempting to enter")
                 await self._enter(sym, price, a, atr_pct)
             else:
@@ -167,6 +311,7 @@ class Trader:
 
         # Write candle row (for visualization)
         candles_path, _, status_path = self._paths(sym)
+        equity = self._compute_equity()
         append_row_csv(candles_path, {
             "ts_close": candle["close_time"],
             "symbol": sym,
@@ -175,8 +320,9 @@ class Trader:
             "signal": sig,
             "pos_state": self.pos[sym]["state"],
             "entry": self.pos[sym]["entry"], "stop": self.pos[sym]["stop"], "tp": self.pos[sym]["tp"],
-            "equity": self.equity,
+            "equity": equity,
             "unrealized_pnl": unreal,
+            "cash_usdt": self.cash_usdt,
         }, CANDLE_FIELDS)
 
         # Write status row (dashboard reads this)
@@ -186,64 +332,124 @@ class Trader:
             "pos_state": self.pos[sym]["state"],
             "entry": self.pos[sym]["entry"], "stop": self.pos[sym]["stop"], "tp": self.pos[sym]["tp"],
             "last_price": price,
-            "equity": self.equity,
+            "equity": equity,
+            "cash_usdt": self.cash_usdt,
             "trades_today": self.trades_today,
         }, STATUS_FIELDS)
 
-        # CSV written successfully
+        # Save state after each candle
+        self._save_state()
         logger.debug(f"💾 {sym}: Data written to CSV files")
 
     async def _enter(self, sym: str, price: float, atr_val: float, atr_pct: float):
         r = self.cfg["risk"]
         s = self.cfg["strategy"]
         ex = self.cfg["execution"]
+        port = self.cfg.get("portfolio", {})
 
-        stop = price - s["atr_stop_mult"] * atr_val
-        tp   = price + s["atr_tp_mult"] * atr_val
+        # Calculate stop with minimum stop distance safety
+        min_stop_pct = port.get("min_stop_pct", 0.0025)  # 0.25% default
+        atr_stop = s["atr_stop_mult"] * atr_val
+        min_stop_dist = price * min_stop_pct
+        stop_dist = max(atr_stop, min_stop_dist)
+        
+        stop = price - stop_dist
+        tp = price + s["atr_tp_mult"] * atr_val
 
-        risk_usdt = self.equity * r["risk_pct_per_trade"]
-        stop_dist = max(price - stop, 1e-9)
+        equity = self._compute_equity()
+        risk_usdt = equity * r["risk_pct_per_trade"]
         
         logger.info(f"💰 {sym}: Calculating position size...")
-        logger.info(f"  Risk: ${risk_usdt:.2f} ({r['risk_pct_per_trade']*100:.2f}% of ${self.equity:.2f})")
-        logger.info(f"  Stop: ${stop:.2f} (distance: ${stop_dist:.2f})")
+        logger.info(f"  Equity: ${equity:.2f} | Cash: ${self.cash_usdt:.2f}")
+        logger.info(f"  Risk: ${risk_usdt:.2f} ({r['risk_pct_per_trade']*100:.2f}% of equity)")
+        logger.info(f"  Stop: ${stop:.2f} (distance: ${stop_dist:.2f}, {stop_dist/price*100:.3f}%)")
         logger.info(f"  Take Profit: ${tp:.2f}")
         
-        # Notional heuristic: risk/stopDist gives base qty, then convert to notional.
+        # Risk-based notional calculation
         qty_base_raw = risk_usdt / stop_dist
-        notional = qty_base_raw * price
+        risk_notional = qty_base_raw * price
 
-        # Respect exchange filters
+        # Apply exchange filters
         f = self.filters.get(sym, {})
         step = f.get("step_size") or 0.0
         min_qty = f.get("min_qty") or 0.0
         min_notional = f.get("min_notional") or 0.0
-        target_notional = max(notional, min_notional * ex["min_notional_buffer"])
+        
+        # Start with risk-based notional, ensure it meets min_notional
+        target_notional = max(risk_notional, min_notional * ex["min_notional_buffer"])
 
-        qty_base = target_notional / price
+        # === PORTFOLIO ALLOCATION CAPS ===
+        reserve_pct = port.get("reserve_cash_pct", 0.15)
+        max_total_exp_pct = port.get("max_total_exposure_pct", 0.80)
+        per_sym_exp_pct = port.get("per_symbol_exposure_pct", 0.40)
+        max_order_notional = port.get("max_order_notional_usdt", float('inf'))
+
+        # 1. Reserve cash cap
+        usable_cash = self.cash_usdt - (equity * reserve_pct)
+        usable_cash = max(usable_cash, 0)
+
+        # 2. Per-symbol exposure cap
+        current_sym_exposure = self._compute_symbol_exposure(sym)
+        sym_cap = (equity * per_sym_exp_pct) - current_sym_exposure
+        sym_cap = max(sym_cap, 0)
+
+        # 3. Total portfolio exposure cap
+        current_total_exposure = self._compute_total_exposure()
+        port_cap = (equity * max_total_exp_pct) - current_total_exposure
+        port_cap = max(port_cap, 0)
+
+        # Apply all caps
+        capped_notional = min(
+            target_notional,
+            usable_cash,
+            sym_cap,
+            port_cap,
+            max_order_notional
+        )
+
+        logger.info(f"  Portfolio caps:")
+        logger.info(f"    Risk-based notional: ${target_notional:.2f}")
+        logger.info(f"    Usable cash (after reserve): ${usable_cash:.2f}")
+        logger.info(f"    Per-symbol cap remaining: ${sym_cap:.2f}")
+        logger.info(f"    Portfolio cap remaining: ${port_cap:.2f}")
+        logger.info(f"    Max order notional: ${max_order_notional:.2f}")
+        logger.info(f"    → Final capped notional: ${capped_notional:.2f}")
+
+        if capped_notional < min_notional:
+            logger.warning(f"⛔ {sym}: Capped notional ${capped_notional:.2f} < min_notional ${min_notional:.2f}")
+            return
+
+        # Calculate final quantity
+        qty_base = capped_notional / price
         if step:
             qty_base = floor_to_step(qty_base, step)
         if qty_base < min_qty:
-            qty_base = min_qty
+            logger.warning(f"⛔ {sym}: Quantity {qty_base:.6f} < min_qty {min_qty:.6f}")
+            return
 
         # Recompute actual notional after rounding
         actual_notional = qty_base * price
         if min_notional and actual_notional < min_notional:
-            logger.warning(f"⛔ {sym}: Order size too small (${actual_notional:.2f} < min ${min_notional:.2f})")
+            logger.warning(f"⛔ {sym}: Final notional ${actual_notional:.2f} < min_notional ${min_notional:.2f}")
             return
 
         reason = f"EMA_CROSS_UP + ATR_FILTER({atr_pct:.4f}) stop={stop:.2f} tp={tp:.2f}"
-        logger.info(f"  Quantity: {qty_base:.6f} {sym.replace('USDT', '')} (${actual_notional:.2f})")
+        logger.info(f"  Final Quantity: {qty_base:.6f} {sym.replace('USDT', '')} (${actual_notional:.2f})")
 
         if ex["dry_run"]:
             logger.info(f"🔵 DRY RUN BUY: {sym} | Qty: {qty_base:.6f} @ ${price:.2f} | Notional: ${actual_notional:.2f}")
             logger.info(f"  Reason: {reason}")
+            # Deduct cash in dry-run for proper allocation tracking
+            self.cash_usdt -= actual_notional
+            logger.info(f"  Cash after: ${self.cash_usdt:.2f}")
         else:
             logger.info(f"🟢 LIVE BUY: {sym} | Qty: {qty_base:.6f} @ ${price:.2f}")
             params = {"symbol": sym, "side": "BUY", "type": "MARKET", "quantity": f"{qty_base:.6f}"}
             await self.rest.order_test(**params)
             res = await self.rest.create_order(**params)
             logger.info(f"✅ Order executed: {res}")
+            # In live mode, cash is deducted by the exchange
+            self.cash_usdt -= actual_notional
 
         self.pos[sym] = {"state": "LONG", "qty": float(qty_base), "entry": float(price), "stop": float(stop), "tp": float(tp)}
         self.trades_today += 1
@@ -260,8 +466,11 @@ class Trader:
             "notional_usdt": actual_notional,
             "reason": reason,
             "entry": price, "stop": stop, "tp": tp,
-            "equity_after": self.equity,
+            "equity_after": self._compute_equity(),
+            "cash_after": self.cash_usdt,
         }, TRADE_FIELDS)
+        
+        self._save_state()
 
     async def _exit(self, sym: str, price: float, reason: str):
         ex = self.cfg["execution"]
@@ -273,13 +482,16 @@ class Trader:
         entry = float(p["entry"])
         pnl = (price - entry) * qty
         pnl_pct = (pnl / (entry * qty)) * 100 if entry * qty > 0 else 0
-        self.equity += pnl
+        
+        # Add proceeds back to cash
+        proceeds = qty * price
+        self.cash_usdt += proceeds
 
         logger.info(f"💸 {sym}: Closing position...")
         logger.info(f"  Entry: ${entry:.2f} | Exit: ${price:.2f}")
         logger.info(f"  PnL: ${pnl:.2f} ({'+' if pnl >= 0 else ''}{pnl_pct:.2f}%)")
         logger.info(f"  Reason: {reason}")
-        logger.info(f"  New Equity: ${self.equity:.2f}")
+        logger.info(f"  Cash after: ${self.cash_usdt:.2f}")
 
         if ex["dry_run"]:
             logger.info(f"🔵 DRY RUN SELL: {sym} | Qty: {qty:.6f} @ ${price:.2f} | PnL: ${pnl:.2f}")
@@ -301,7 +513,9 @@ class Trader:
             "notional_usdt": qty * price,
             "reason": reason,
             "entry": entry, "stop": p["stop"], "tp": p["tp"],
-            "equity_after": self.equity,
+            "equity_after": self._compute_equity(),
+            "cash_after": self.cash_usdt,
         }, TRADE_FIELDS)
 
         self.pos[sym] = {"state": "FLAT", "qty": 0.0, "entry": None, "stop": None, "tp": None}
+        self._save_state()

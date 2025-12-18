@@ -14,6 +14,15 @@ risk:
   max_trades_per_day: 8
   cooldown_candles: 2
 
+# Portfolio allocation limits - prevents all-in on single trade
+portfolio:
+  reserve_cash_pct: 0.15          # keep 15% USDT unspent as reserve
+  max_total_exposure_pct: 0.80    # total invested <= 80% of equity
+  per_symbol_exposure_pct: 0.40   # any single symbol <= 40% of equity
+  max_open_positions: 2           # allow BTC + ETH simultaneously
+  max_order_notional_usdt: 80.0   # hard cap per order (optional safety)
+  min_stop_pct: 0.0025            # 0.25% minimum stop distance (safety for 1m)
+
 strategy:
   ema_fast: 9
   ema_slow: 21
