@@ -1,0 +1,28 @@
+env: testnet
+rest_base: "https://testnet.binance.vision"
+ws_base: "wss://stream.testnet.binance.vision"
+
+symbols: ["BTCUSDT", "ETHUSDT"]
+interval: "1m"              # change to "5m" or "1h" if you want
+
+data_dir: "data"
+starting_bankroll_usdt: 200.0
+
+risk:
+  risk_pct_per_trade: 0.0075  # 0.75% of equity risked per trade
+  daily_loss_limit_pct: 0.02  # stop trading if equity <= -2% for the day
+  max_trades_per_day: 8
+  cooldown_candles: 2
+
+strategy:
+  ema_fast: 9
+  ema_slow: 21
+  atr_len: 14
+  atr_stop_mult: 1.2
+  atr_tp_mult: 1.8
+  atr_pct_filter: 0.002       # 0.20% ATR/price filter to avoid dead chop
+
+execution:
+  dry_run: true               # start true; set false after validating
+  recv_window: 5000
+  min_notional_buffer: 1.05   # 5% buffer above MIN_NOTIONAL
