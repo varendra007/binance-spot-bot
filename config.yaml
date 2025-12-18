@@ -2,26 +2,28 @@ env: testnet
 rest_base: "https://testnet.binance.vision"
 ws_base: "wss://stream.testnet.binance.vision"
 
-symbols: ["BTCUSDT", "ETHUSDT"]
-interval: "1m"              # change to "5m" or "1h" if you want
+# PRESET: 5m with regime entry enabled
+# Tuned for small bankroll with regime-based entries (not just crossover)
+symbols: ["XRPUSDT", "BNBUSDT"]
+interval: "5m"
 
 data_dir: "data"
 starting_bankroll_usdt: 200.0
 
 risk:
-  risk_pct_per_trade: 0.0075  # 0.75% of equity risked per trade
-  daily_loss_limit_pct: 0.02  # stop trading if equity <= -2% for the day
-  max_trades_per_day: 8
+  risk_pct_per_trade: 0.0050    # 0.5% of equity risked (safer for $200)
+  daily_loss_limit_pct: 0.03    # 3% daily loss limit
+  max_trades_per_day: 8         # more trades allowed for 5m
   cooldown_candles: 2
 
-# Portfolio allocation limits - prevents all-in on single trade
+# Portfolio allocation - conservative for small bankroll
 portfolio:
-  reserve_cash_pct: 0.15          # keep 15% USDT unspent as reserve
-  max_total_exposure_pct: 0.80    # total invested <= 80% of equity
-  per_symbol_exposure_pct: 0.40   # any single symbol <= 40% of equity
-  max_open_positions: 2           # allow BTC + ETH simultaneously
-  max_order_notional_usdt: 80.0   # hard cap per order (optional safety)
-  min_stop_pct: 0.0025            # 0.25% minimum stop distance (safety for 1m)
+  reserve_cash_pct: 0.20          # 20% cash reserve
+  max_total_exposure_pct: 0.75    # max 75% invested
+  per_symbol_exposure_pct: 0.35   # max 35% per symbol
+  max_open_positions: 2           # XRP + BNB parallel
+  max_order_notional_usdt: 70.0   # $70 max per order
+  min_stop_pct: 0.0030            # 0.30% min stop (5m friendly)
 
 strategy:
   ema_fast: 9
@@ -29,9 +31,17 @@ strategy:
   atr_len: 14
   atr_stop_mult: 1.2
   atr_tp_mult: 1.8
-  atr_pct_filter: 0.002       # 0.20% ATR/price filter to avoid dead chop
+  atr_pct_filter: 0.0010          # 0.10% - realistic for 5m (lower than 15m)
 
 execution:
-  dry_run: true               # start true; set false after validating
+  dry_run: true                   # start true; validate first!
   recv_window: 5000
-  min_notional_buffer: 1.05   # 5% buffer above MIN_NOTIONAL
+  min_notional_buffer: 1.05
+
+# Entry priority sorting (when multiple symbols signal at once)
+# Higher weight = more influence on priority score
+sorting:
+  atr_pct: 0.40          # Higher volatility = more opportunity
+  ema_momentum: 0.30     # Stronger EMA diff = better signal
+  entry_type: 0.20       # Crossover (1.0) > Regime entry (0.5)
+  regime_freshness: 0.10 # Lower regime_id = fresher trend

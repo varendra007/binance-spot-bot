@@ -4,6 +4,8 @@ import time
 import json
 import logging
 import pandas as pd
+from dataclasses import dataclass
+from typing import Optional
 
 from .csv_store import append_row_csv, ensure_dir
 from .strategy_trend_atr import compute
@@ -16,7 +18,7 @@ CANDLE_FIELDS = [
     "symbol",
     "open","high","low","close","volume",
     "ema_fast","ema_slow","atr","atr_pct",
-    "signal",
+    "signal","trend",
     "pos_state","entry","stop","tp",
     "equity","unrealized_pnl","cash_usdt"
 ]
@@ -43,6 +45,55 @@ STATUS_FIELDS = [
     "cash_usdt",
     "trades_today"
 ]
+
+
+@dataclass
+class EntryCandidate:
+    """Represents a potential entry signal with ranking metrics."""
+    symbol: str
+    price: float
+    atr: float
+    atr_pct: float
+    ema_diff: float  # EMA fast - EMA slow (momentum strength)
+    entry_type: str  # "CROSS_UP" or "REGIME_ENTRY"
+    regime_id: int
+    score: float = 0.0  # Computed ranking score
+    
+    def compute_score(self, weights: dict) -> float:
+        """
+        Compute ranking score for this entry candidate.
+        Higher score = higher priority for execution.
+        
+        Scoring factors:
+        - atr_pct: Higher volatility = more opportunity (weight: 40%)
+        - ema_diff_pct: Stronger momentum = better signal (weight: 30%)
+        - entry_type: Crossover > Regime entry (weight: 20%)
+        - regime_freshness: Lower regime_id = fresher (weight: 10%)
+        """
+        # Normalize ATR% (typical range 0.05% - 0.5%)
+        atr_score = min(self.atr_pct / 0.005, 1.0) if self.atr_pct else 0
+        
+        # Normalize EMA diff as % of price (momentum strength)
+        ema_diff_pct = abs(self.ema_diff) / self.price if self.price > 0 else 0
+        ema_score = min(ema_diff_pct / 0.002, 1.0)  # Cap at 0.2% diff
+        
+        # Entry type bonus: crossover signals are fresher
+        type_score = 1.0 if self.entry_type == "CROSS_UP" else 0.5
+        
+        # Regime freshness (lower = fresher, invert for scoring)
+        # Assume regime_id typically < 10
+        regime_score = max(0, 1 - (self.regime_id / 10))
+        
+        # Weighted combination
+        w = weights
+        self.score = (
+            w.get("atr_pct", 0.40) * atr_score +
+            w.get("ema_momentum", 0.30) * ema_score +
+            w.get("entry_type", 0.20) * type_score +
+            w.get("regime_freshness", 0.10) * regime_score
+        )
+        
+        return self.score
 
 
 class Trader:
@@ -72,6 +123,25 @@ class Trader:
         self.cooldown = {s: 0 for s in cfg["symbols"]}
         self.filters: dict[str, dict] = {}
         
+        # === REGIME TRACKING ===
+        # regime_id increments each time trend flips (BULL->BEAR or BEAR->BULL)
+        # last_traded_regime_id tracks which regime we last entered a trade in
+        self.regime_id: dict[str, int] = {s: 0 for s in cfg["symbols"]}
+        self.last_traded_regime_id: dict[str, int] = {s: -1 for s in cfg["symbols"]}
+        self.current_trend: dict[str, str] = {s: "UNKNOWN" for s in cfg["symbols"]}
+        
+        # === ENTRY QUEUE (for sorting/prioritization) ===
+        self.pending_entries: list[EntryCandidate] = []
+        self.last_candle_ts: dict[str, int] = {s: 0 for s in cfg["symbols"]}
+        
+        # Sorting weights (configurable)
+        self.sort_weights = cfg.get("sorting", {
+            "atr_pct": 0.40,        # Higher volatility = more opportunity
+            "ema_momentum": 0.30,   # Stronger momentum = better signal
+            "entry_type": 0.20,     # Crossover > Regime entry
+            "regime_freshness": 0.10  # Fresher regimes preferred
+        })
+        
         # State persistence path
         self.state_path = os.path.join(self.data_dir, "state.json")
         
@@ -90,6 +160,10 @@ class Trader:
             "last_price": self.last_price,
             "positions": self.pos,
             "cooldown": self.cooldown,
+            # Regime tracking
+            "regime_id": self.regime_id,
+            "last_traded_regime_id": self.last_traded_regime_id,
+            "current_trend": self.current_trend,
             "last_save_ts": int(time.time() * 1000),
         }
         try:
@@ -115,6 +189,11 @@ class Trader:
             self.last_price = state.get("last_price", self.last_price)
             self.cooldown = state.get("cooldown", self.cooldown)
             
+            # Restore regime tracking
+            self.regime_id = state.get("regime_id", self.regime_id)
+            self.last_traded_regime_id = state.get("last_traded_regime_id", self.last_traded_regime_id)
+            self.current_trend = state.get("current_trend", self.current_trend)
+            
             # Restore positions
             saved_pos = state.get("positions", {})
             for sym in self.cfg["symbols"]:
@@ -128,8 +207,13 @@ class Trader:
             logger.info(f"  Cash: ${self.cash_usdt:.2f} | Trades today: {self.trades_today}")
             for sym in self.cfg["symbols"]:
                 p = self.pos[sym]
+                trend = self.current_trend.get(sym, "UNKNOWN")
+                regime = self.regime_id.get(sym, 0)
+                last_traded = self.last_traded_regime_id.get(sym, -1)
                 if p["state"] == "LONG":
-                    logger.info(f"  {sym}: LONG qty={p['qty']:.6f} entry=${p['entry']:.2f} stop=${p['stop']:.2f} tp=${p['tp']:.2f}")
+                    logger.info(f"  {sym}: LONG qty={p['qty']:.6f} entry=${p['entry']:.2f} | Trend={trend} Regime={regime}")
+                else:
+                    logger.info(f"  {sym}: FLAT | Trend={trend} Regime={regime} LastTraded={last_traded}")
             
             return True
         except Exception as e:
@@ -137,9 +221,7 @@ class Trader:
             return False
 
     def _compute_equity(self) -> float:
-        """
-        Compute total equity = cash + sum of open position values (mark-to-market).
-        """
+        """Compute total equity = cash + sum of open position values (mark-to-market)."""
         equity = self.cash_usdt
         for sym in self.cfg["symbols"]:
             p = self.pos[sym]
@@ -180,10 +262,7 @@ class Trader:
             logger.info(f"  {sym}: step_size={f.get('step_size')}, min_qty={f.get('min_qty')}, min_notional={f.get('min_notional')}")
 
     async def backfill_candles(self, limit: int = 200):
-        """
-        Fetch historical candles via REST to seed indicator buffers.
-        This avoids the warm-up wait after restart.
-        """
+        """Fetch historical candles via REST to seed indicator buffers."""
         interval = self.cfg["interval"]
         for sym in self.cfg["symbols"]:
             try:
@@ -198,37 +277,44 @@ class Trader:
                     self.last_price[sym] = c["close"]
                 
                 logger.info(f"📊 {sym}: Backfilled {len(self.frames[sym])} candles")
+                
+                # Initialize trend from backfilled data
+                s_cfg = self.cfg["strategy"]
+                out = compute(self.frames[sym], s_cfg["ema_fast"], s_cfg["ema_slow"], s_cfg["atr_len"])
+                if out:
+                    old_trend = self.current_trend.get(sym, "UNKNOWN")
+                    new_trend = out["trend"]
+                    self.current_trend[sym] = new_trend
+                    logger.info(f"  {sym}: Initial trend after backfill = {new_trend} (EMA diff: {out['ema_diff']:.4f})")
+                    
             except Exception as e:
                 logger.error(f"Failed to backfill {sym}: {e}")
 
-    def _can_trade(self, sym: str) -> bool:
+    def _can_trade(self, sym: str) -> tuple[bool, str]:
+        """Check if trading is allowed. Returns (allowed, reason)."""
         r = self.cfg["risk"]
         port = self.cfg.get("portfolio", {})
         
         # Check max trades per day
         if self.trades_today >= r["max_trades_per_day"]:
-            logger.warning(f"❌ {sym}: Max trades per day reached ({self.trades_today}/{r['max_trades_per_day']})")
-            return False
+            return False, f"max_trades_per_day ({self.trades_today}/{r['max_trades_per_day']})"
         
         # Check cooldown
         if self.cooldown[sym] > 0:
-            logger.debug(f"⏸️  {sym}: In cooldown ({self.cooldown[sym]} candles remaining)")
-            return False
+            return False, f"cooldown ({self.cooldown[sym]} candles remaining)"
         
         # Check daily loss limit
         equity = self._compute_equity()
         dd = (equity - self.daily_start_equity) / max(self.daily_start_equity, 1e-9)
         if dd <= -r["daily_loss_limit_pct"]:
-            logger.warning(f"❌ {sym}: Daily loss limit hit ({dd*100:.2f}% <= {-r['daily_loss_limit_pct']*100:.2f}%)")
-            return False
+            return False, f"daily_loss_limit ({dd*100:.2f}%)"
         
         # Check max open positions
         max_positions = port.get("max_open_positions", len(self.cfg["symbols"]))
         if self._count_open_positions() >= max_positions:
-            logger.warning(f"❌ {sym}: Max open positions reached ({self._count_open_positions()}/{max_positions})")
-            return False
+            return False, f"max_open_positions ({self._count_open_positions()}/{max_positions})"
         
-        return True
+        return True, "OK"
 
     def _paths(self, sym: str):
         interval = self.cfg["interval"]
@@ -243,6 +329,66 @@ class Trader:
             return 0.0
         return (last_price - p["entry"]) * p["qty"]
 
+    def _queue_entry(self, candidate: EntryCandidate):
+        """Add an entry candidate to the pending queue."""
+        # Remove any existing entry for this symbol (shouldn't happen but safety)
+        self.pending_entries = [e for e in self.pending_entries if e.symbol != candidate.symbol]
+        
+        # Compute score and add
+        candidate.compute_score(self.sort_weights)
+        self.pending_entries.append(candidate)
+        
+        logger.info(f"📋 {candidate.symbol}: Queued entry ({candidate.entry_type}) | Score: {candidate.score:.3f}")
+        logger.info(f"   ATR%: {candidate.atr_pct*100:.3f}% | EMA diff: {candidate.ema_diff:.6f} | Regime: {candidate.regime_id}")
+
+    async def _process_entry_queue(self):
+        """Process pending entries in priority order (sorted by score)."""
+        if not self.pending_entries:
+            return
+        
+        # Sort by score (descending - highest priority first)
+        self.pending_entries.sort(key=lambda x: x.score, reverse=True)
+        
+        logger.info(f"🔄 Processing entry queue: {len(self.pending_entries)} candidates")
+        for i, c in enumerate(self.pending_entries):
+            logger.info(f"   #{i+1}: {c.symbol} (score: {c.score:.3f}, type: {c.entry_type})")
+        
+        # Process entries in order
+        executed = []
+        for candidate in self.pending_entries:
+            sym = candidate.symbol
+            
+            # Re-check if we can still trade (conditions may have changed)
+            can_trade, reason = self._can_trade(sym)
+            if not can_trade:
+                logger.info(f"⏭️  {sym}: Skipped (priority #{self.pending_entries.index(candidate)+1}) - {reason}")
+                continue
+            
+            # Check if position is still flat (may have filled from earlier in queue)
+            if self.pos[sym]["state"] != "FLAT":
+                logger.info(f"⏭️  {sym}: Skipped - position no longer FLAT")
+                continue
+            
+            # Execute entry
+            logger.info(f"🎯 {sym}: Executing entry (priority #{self.pending_entries.index(candidate)+1}, score: {candidate.score:.3f})")
+            await self._enter(
+                sym, 
+                candidate.price, 
+                candidate.atr, 
+                candidate.atr_pct, 
+                candidate.entry_type
+            )
+            
+            # Mark this regime as traded
+            self.last_traded_regime_id[sym] = candidate.regime_id
+            executed.append(sym)
+        
+        # Clear the queue
+        self.pending_entries = []
+        
+        if executed:
+            logger.info(f"✅ Executed {len(executed)} entries: {', '.join(executed)}")
+
     async def on_closed_candle(self, candle: dict):
         sym = candle["symbol"]
         df = self.frames[sym]
@@ -252,6 +398,10 @@ class Trader:
         # Update last price for equity calculation
         price = float(candle["close"])
         self.last_price[sym] = price
+        
+        # Track candle timestamp for queue processing
+        candle_ts = candle.get("close_time", int(time.time() * 1000))
+        self.last_candle_ts[sym] = candle_ts
         
         logger.info(f"📈 Processing {sym}: {len(df)} candles in buffer")
 
@@ -266,29 +416,58 @@ class Trader:
             self._save_state()
             return
 
+        # Extract strategy outputs
         sig = out["signal"]
+        trend = out["trend"]
+        cross_up = out["cross_up"]
+        cross_down = out["cross_down"]
         a = out["atr"]
         atr_pct = out["atr_pct"]
+        ema_diff = out["ema_diff"]
+
+        # === REGIME TRACKING ===
+        old_trend = self.current_trend.get(sym, "UNKNOWN")
+        if old_trend != "UNKNOWN" and old_trend != trend:
+            # Trend flipped - increment regime_id
+            self.regime_id[sym] = self.regime_id.get(sym, 0) + 1
+            logger.info(f"🔄 {sym}: Trend flipped {old_trend} → {trend} | New regime_id = {self.regime_id[sym]}")
+        self.current_trend[sym] = trend
+
+        current_regime = self.regime_id.get(sym, 0)
+        last_traded_regime = self.last_traded_regime_id.get(sym, -1)
 
         p = self.pos[sym]
         equity = self._compute_equity()
         unreal = self._mark_to_market_unrealized(sym, price)
+        
+        # Check if we can trade
+        can_trade, cant_trade_reason = self._can_trade(sym)
+        
+        # ATR filter check
+        atr_filter = s_cfg["atr_pct_filter"]
+        atr_filter_pass = (a is not None and atr_pct is not None and atr_pct >= atr_filter)
 
-        # Log current state
+        # === DETAILED DEBUG LOG (why no trade) ===
         logger.info(
-            f"📊 {sym} | Price: ${price:.2f} | Signal: {sig} | "
-            f"EMA: {out['ema_fast']:.2f}/{out['ema_slow']:.2f} | "
-            f"ATR%: {atr_pct*100 if atr_pct else 0:.3f}% | "
-            f"Position: {p['state']} | Equity: ${equity:.2f} | Cash: ${self.cash_usdt:.2f} | uPnL: ${unreal:.2f}"
+            f"📊 {sym} | Price: ${price:.2f} | Trend: {trend} | Signal: {sig} | "
+            f"EMA: {out['ema_fast']:.4f}/{out['ema_slow']:.4f} (diff: {ema_diff:.4f})"
+        )
+        logger.info(
+            f"   ATR%: {atr_pct*100 if atr_pct else 0:.3f}% (filter: {atr_filter*100:.3f}%, pass: {atr_filter_pass}) | "
+            f"Position: {p['state']} | Regime: {current_regime} (last_traded: {last_traded_regime})"
+        )
+        logger.info(
+            f"   Equity: ${equity:.2f} | Cash: ${self.cash_usdt:.2f} | uPnL: ${unreal:.2f} | "
+            f"can_trade: {can_trade} ({cant_trade_reason})"
         )
 
-        # Exit checks (stop/TP + cross-down)
+        # === EXIT LOGIC ===
         # IMPORTANT: Do NOT apply ATR% filter to exits - we always want to exit when signaled
         if p["state"] == "LONG":
             stop_hit = price <= float(p["stop"])
             tp_hit = price >= float(p["tp"])
-            # Use original signal for exits (SELL crossover), not filtered
-            cross_exit = (out["signal"] == "SELL")
+            # Use cross_down for exits (not filtered by ATR)
+            cross_exit = cross_down
 
             if stop_hit or tp_hit or cross_exit:
                 reason = "STOP" if stop_hit else ("TAKE_PROFIT" if tp_hit else "CROSS_EXIT")
@@ -297,17 +476,51 @@ class Trader:
                 self.cooldown[sym] = self.cfg["risk"]["cooldown_candles"]
                 logger.info(f"⏸️  {sym}: Cooldown activated for {self.cooldown[sym]} candles")
                 unreal = 0.0
+                # Reset last_traded_regime so we can trade again in this regime if it continues
+                # Actually no - we want to wait for next regime or crossover
+                # self.last_traded_regime_id[sym] = current_regime  # Don't reset
 
-        # Entry check - apply ATR% filter ONLY to entries
-        if p["state"] == "FLAT" and sig == "BUY":
-            # Apply volatility filter only for entries
-            if a is None or atr_pct is None or atr_pct < s_cfg["atr_pct_filter"]:
-                logger.info(f"🔇 {sym}: BUY signal filtered out (ATR%={atr_pct*100 if atr_pct else 0:.3f}% < {s_cfg['atr_pct_filter']*100:.3f}%)")
-            elif self._can_trade(sym):
-                logger.info(f"🎯 {sym}: Entry signal detected - attempting to enter")
-                await self._enter(sym, price, a, atr_pct)
+        # === ENTRY LOGIC with REGIME ENTRY + QUEUE ===
+        if p["state"] == "FLAT":
+            # Determine if entry is allowed
+            # Entry allowed if:
+            #   1. Cross up happened (traditional crossover entry)
+            #   OR
+            #   2. We're in BULL regime AND haven't traded this regime yet (regime entry)
+            
+            regime_entry_allowed = (trend == "BULL" and current_regime != last_traded_regime)
+            crossover_entry = cross_up
+            
+            entry_signal = crossover_entry or regime_entry_allowed
+            
+            if entry_signal:
+                entry_type = "CROSS_UP" if crossover_entry else "REGIME_ENTRY"
+                
+                # Apply ATR filter only to entries
+                if not atr_filter_pass:
+                    logger.info(f"🔇 {sym}: {entry_type} filtered by ATR% ({atr_pct*100 if atr_pct else 0:.3f}% < {atr_filter*100:.3f}%)")
+                elif not can_trade:
+                    logger.info(f"⛔ {sym}: {entry_type} blocked - {cant_trade_reason}")
+                else:
+                    # Queue this entry for sorted processing
+                    candidate = EntryCandidate(
+                        symbol=sym,
+                        price=price,
+                        atr=a,
+                        atr_pct=atr_pct,
+                        ema_diff=ema_diff,
+                        entry_type=entry_type,
+                        regime_id=current_regime
+                    )
+                    self._queue_entry(candidate)
             else:
-                logger.debug(f"⛔ {sym}: Entry signal but cannot trade (risk limits)")
+                # Log why no entry
+                if trend == "BEAR":
+                    logger.debug(f"   {sym}: No entry - BEAR trend")
+                elif current_regime == last_traded_regime:
+                    logger.debug(f"   {sym}: No entry - already traded regime {current_regime}")
+                else:
+                    logger.debug(f"   {sym}: No entry signal")
 
         # Write candle row (for visualization)
         candles_path, _, status_path = self._paths(sym)
@@ -318,6 +531,7 @@ class Trader:
             "open": candle["open"], "high": candle["high"], "low": candle["low"], "close": candle["close"], "volume": candle["volume"],
             "ema_fast": out["ema_fast"], "ema_slow": out["ema_slow"], "atr": a, "atr_pct": atr_pct,
             "signal": sig,
+            "trend": trend,
             "pos_state": self.pos[sym]["state"],
             "entry": self.pos[sym]["entry"], "stop": self.pos[sym]["stop"], "tp": self.pos[sym]["tp"],
             "equity": equity,
@@ -337,11 +551,16 @@ class Trader:
             "trades_today": self.trades_today,
         }, STATUS_FIELDS)
 
+        # === Process entry queue after all symbols updated ===
+        # Check if all symbols have received candles for this interval
+        # (Simple heuristic: process queue after each candle, entries will be re-queued if needed)
+        await self._process_entry_queue()
+
         # Save state after each candle
         self._save_state()
         logger.debug(f"💾 {sym}: Data written to CSV files")
 
-    async def _enter(self, sym: str, price: float, atr_val: float, atr_pct: float):
+    async def _enter(self, sym: str, price: float, atr_val: float, atr_pct: float, entry_reason: str = ""):
         r = self.cfg["risk"]
         s = self.cfg["strategy"]
         ex = self.cfg["execution"]
@@ -433,7 +652,7 @@ class Trader:
             logger.warning(f"⛔ {sym}: Final notional ${actual_notional:.2f} < min_notional ${min_notional:.2f}")
             return
 
-        reason = f"EMA_CROSS_UP + ATR_FILTER({atr_pct:.4f}) stop={stop:.2f} tp={tp:.2f}"
+        reason = f"{entry_reason} | ATR%={atr_pct:.4f} stop={stop:.2f} tp={tp:.2f}"
         logger.info(f"  Final Quantity: {qty_base:.6f} {sym.replace('USDT', '')} (${actual_notional:.2f})")
 
         if ex["dry_run"]:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 import os
 import json
+import yaml
+import glob
 import pandas as pd
 import streamlit as st
 import plotly.graph_objects as go
@@ -9,9 +11,56 @@ from plotly.subplots import make_subplots
 st.set_page_config(page_title="Binance Spot Bot Dashboard", layout="wide")
 
 DATA_DIR = "data"
+CONFIG_PATH = "config.yaml"
 STARTING_BANKROLL = 200.0  # Default, will try to load from state
 
+# === LOAD CONFIG ===
+
+def load_config():
+    """Load config.yaml for bot settings."""
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r") as f:
+                return yaml.safe_load(f)
+        except:
+            pass
+    return None
+
+config = load_config()
+
+# Extract key config values
+config_symbols = config.get("symbols", []) if config else []
+config_interval = config.get("interval", "15m") if config else "15m"
+config_atr_filter = config.get("strategy", {}).get("atr_pct_filter", 0.002) if config else 0.002
+
+# === HEADER WITH CONFIG INFO ===
+
 st.title("🤖 Binance Spot Bot — Live Dashboard")
+
+# Show bot configuration prominently
+if config:
+    config_col1, config_col2, config_col3, config_col4 = st.columns(4)
+    
+    config_col1.markdown(f"""
+    **📊 Timeframe:** `{config_interval}`
+    """)
+    
+    config_col2.markdown(f"""
+    **🪙 Symbols:** `{', '.join(config_symbols)}`
+    """)
+    
+    config_col3.markdown(f"""
+    **🎚️ ATR Filter:** `{config_atr_filter*100:.3f}%`
+    """)
+    
+    dry_run = config.get("execution", {}).get("dry_run", True)
+    mode_emoji = "🔵" if dry_run else "🟢"
+    mode_text = "DRY RUN" if dry_run else "LIVE"
+    config_col4.markdown(f"""
+    **{mode_emoji} Mode:** `{mode_text}`
+    """)
+
+st.divider()
 
 # === HELPER FUNCTIONS ===
 
@@ -25,6 +74,19 @@ def load_state():
         except:
             pass
     return None
+
+def detect_available_data():
+    """Detect available candle files and their timeframes."""
+    candle_files = glob.glob(os.path.join(DATA_DIR, "candles_*.csv"))
+    data_info = []
+    for f in candle_files:
+        # Extract symbol and interval from filename: candles_BTCUSDT_5m.csv
+        basename = os.path.basename(f)
+        parts = basename.replace("candles_", "").replace(".csv", "").rsplit("_", 1)
+        if len(parts) == 2:
+            sym, interval = parts
+            data_info.append({"symbol": sym, "interval": interval, "path": f})
+    return data_info
 
 def latest_status():
     path = os.path.join(DATA_DIR, "status.csv")
@@ -87,9 +149,50 @@ def calculate_trade_stats(trades_df):
 status_df = latest_status()
 state = load_state()
 trades_df = load_trades()
+available_data = detect_available_data()
+
+# Check for data/config mismatch
+if available_data and config_symbols:
+    available_symbols = set(d["symbol"] for d in available_data)
+    config_symbol_set = set(config_symbols)
+    
+    # Check if any data files don't match config
+    mismatched = available_symbols - config_symbol_set
+    if mismatched:
+        st.warning(f"""
+        ⚠️ **Data/Config Mismatch Detected!**
+        
+        Found data for symbols not in config: **{', '.join(mismatched)}**
+        
+        Config symbols: `{config_symbols}`
+        
+        The dashboard may show stale data. Consider:
+        1. Delete old CSV files: `rm -f data/candles_*.csv data/status.csv data/trades.csv`
+        2. Restart the bot to generate fresh data
+        """)
+    
+    # Check interval mismatch
+    available_intervals = set(d["interval"] for d in available_data)
+    if config_interval not in available_intervals and available_intervals:
+        st.warning(f"""
+        ⚠️ **Timeframe Mismatch!**
+        
+        Config interval: `{config_interval}`
+        
+        Available data intervals: `{', '.join(available_intervals)}`
+        
+        Delete old data and restart bot to match config.
+        """)
 
 if status_df is None:
     st.info("No data yet. Start the bot first: `python -m src.main_testnet`")
+    
+    # Show detected data files
+    if available_data:
+        st.subheader("📁 Available Data Files")
+        for d in available_data:
+            st.text(f"  - {d['symbol']} @ {d['interval']}")
+    
     st.stop()
 
 # === PORTFOLIO OVERVIEW (TOP SECTION) ===
@@ -113,18 +216,34 @@ pnl_pct = (total_pnl / starting_equity * 100) if starting_equity > 0 else 0
 exposure = latest_equity - latest_cash if latest_cash else 0
 exposure_pct = (exposure / latest_equity * 100) if latest_equity > 0 else 0
 
-# Count open positions
+# Count open positions and get regime info
 open_positions = []
-if state and "positions" in state:
-    for sym, pos in state["positions"].items():
-        if pos.get("state") == "LONG":
-            open_positions.append({
-                "symbol": sym,
-                "qty": pos.get("qty", 0),
-                "entry": pos.get("entry", 0),
-                "stop": pos.get("stop", 0),
-                "tp": pos.get("tp", 0),
-            })
+regime_info = {}
+if state:
+    # Get positions
+    if "positions" in state:
+        for sym, pos in state["positions"].items():
+            if pos.get("state") == "LONG":
+                open_positions.append({
+                    "symbol": sym,
+                    "qty": pos.get("qty", 0),
+                    "entry": pos.get("entry", 0),
+                    "stop": pos.get("stop", 0),
+                    "tp": pos.get("tp", 0),
+                })
+    
+    # Get regime info
+    if "current_trend" in state:
+        for sym in config_symbols:
+            trend = state.get("current_trend", {}).get(sym, "UNKNOWN")
+            regime_id = state.get("regime_id", {}).get(sym, 0)
+            last_traded = state.get("last_traded_regime_id", {}).get(sym, -1)
+            regime_info[sym] = {
+                "trend": trend,
+                "regime_id": regime_id,
+                "last_traded": last_traded,
+                "can_enter": (trend == "BULL" and regime_id != last_traded)
+            }
 
 # Portfolio metrics row
 col1, col2, col3, col4, col5 = st.columns(5)
@@ -157,6 +276,77 @@ col5.metric(
     "📍 Open Positions",
     len(open_positions)
 )
+
+# === REGIME STATUS (with sorting info) ===
+
+if regime_info:
+    st.subheader("🔄 Regime Status & Entry Priority")
+    
+    # Calculate entry scores for display
+    entry_candidates = []
+    sort_weights = config.get("sorting", {
+        "atr_pct": 0.40,
+        "ema_momentum": 0.30,
+        "entry_type": 0.20,
+        "regime_freshness": 0.10
+    }) if config else {}
+    
+    regime_cols = st.columns(len(config_symbols))
+    
+    for i, sym in enumerate(config_symbols):
+        with regime_cols[i]:
+            info = regime_info.get(sym, {})
+            trend = info.get("trend", "UNKNOWN")
+            regime_id = info.get("regime_id", 0)
+            can_enter = info.get("can_enter", False)
+            
+            trend_emoji = "🟢" if trend == "BULL" else ("🔴" if trend == "BEAR" else "⚪")
+            entry_status = "✅ Can enter" if can_enter else "⏸️ Waiting"
+            
+            # Get latest ATR% from candles if available
+            atr_pct_display = "-"
+            ema_diff_display = "-"
+            
+            # Try to get from candle data
+            interval = config_interval
+            candles_path = os.path.join(DATA_DIR, f"candles_{sym}_{interval}.csv")
+            if os.path.exists(candles_path):
+                try:
+                    cdf = pd.read_csv(candles_path).tail(1)
+                    if not cdf.empty and "atr_pct" in cdf.columns:
+                        atr_val = cdf["atr_pct"].iloc[-1]
+                        if pd.notna(atr_val):
+                            atr_pct_display = f"{atr_val*100:.3f}%"
+                    if not cdf.empty and "ema_fast" in cdf.columns and "ema_slow" in cdf.columns:
+                        ema_f = cdf["ema_fast"].iloc[-1]
+                        ema_s = cdf["ema_slow"].iloc[-1]
+                        if pd.notna(ema_f) and pd.notna(ema_s):
+                            ema_diff_display = f"{ema_f - ema_s:.4f}"
+                except:
+                    pass
+            
+            st.markdown(f"""
+            **{sym}** {trend_emoji} {trend}
+            - Regime #{regime_id}
+            - {entry_status}
+            - ATR%: `{atr_pct_display}`
+            - EMA diff: `{ema_diff_display}`
+            """)
+    
+    # Show sorting weights info
+    with st.expander("📊 Entry Priority Weights"):
+        st.markdown(f"""
+        When multiple symbols signal entries simultaneously, they are sorted by score:
+        
+        | Factor | Weight | Description |
+        |--------|--------|-------------|
+        | ATR % | {sort_weights.get('atr_pct', 0.40)*100:.0f}% | Higher volatility = more opportunity |
+        | EMA Momentum | {sort_weights.get('ema_momentum', 0.30)*100:.0f}% | Stronger trend = better signal |
+        | Entry Type | {sort_weights.get('entry_type', 0.20)*100:.0f}% | Crossover (1.0) > Regime (0.5) |
+        | Regime Fresh | {sort_weights.get('regime_freshness', 0.10)*100:.0f}% | Newer regimes preferred |
+        
+        **Higher score = executed first** when capital is limited.
+        """)
 
 # === OPEN POSITIONS DETAIL ===
 
@@ -297,12 +487,13 @@ st.divider()
 
 st.header("🔍 Symbol Details")
 
-symbols = sorted(status_df["symbol"].unique())
-sym = st.selectbox("Select Symbol", symbols, index=0)
+# Get symbols from status data
+data_symbols = sorted(status_df["symbol"].unique())
+sym = st.selectbox("Select Symbol", data_symbols, index=0)
 
 # Auto refresh
 refresh = st.slider("Auto-refresh interval (seconds)", 1, 10, 3)
-st.caption("Dashboard reads CSV files written by the bot. Keep bot + dashboard running in separate terminals.")
+st.caption(f"Dashboard reads CSV files written by the bot. Bot interval: **{config_interval}**")
 
 # Latest row for selected symbol
 sym_status = status_df[status_df["symbol"] == sym]
@@ -320,11 +511,24 @@ sym_cols[2].metric("Entry", f"${last_row['entry']:.2f}" if pd.notna(last_row["en
 sym_cols[3].metric("Stop", f"${last_row['stop']:.2f}" if pd.notna(last_row["stop"]) else "-")
 sym_cols[4].metric("Take Profit", f"${last_row['tp']:.2f}" if pd.notna(last_row["tp"]) else "-")
 
-# Load candles
-interval = st.text_input("Interval (must match config.yaml)", value="1m")
+# Use config interval by default, allow override
+interval = st.text_input("Interval (auto-filled from config)", value=config_interval)
+
+# Warn if interval doesn't match config
+if interval != config_interval:
+    st.warning(f"⚠️ Interval `{interval}` doesn't match config `{config_interval}`. Data may not exist.")
+
 candles_path = os.path.join(DATA_DIR, f"candles_{sym}_{interval}.csv")
 if not os.path.exists(candles_path):
-    st.warning(f"Missing: {candles_path}. Check your config interval.")
+    st.error(f"❌ File not found: `{candles_path}`")
+    st.info(f"""
+    **Available candle files:**
+    """)
+    for d in available_data:
+        if d["symbol"] == sym:
+            st.text(f"  - candles_{d['symbol']}_{d['interval']}.csv")
+    
+    st.info(f"If you changed config, delete old data and restart the bot.")
     st.stop()
 
 cand = pd.read_csv(candles_path).tail(500)
@@ -336,7 +540,7 @@ fig = make_subplots(
     shared_xaxes=True,
     vertical_spacing=0.05,
     row_heights=[0.7, 0.3],
-    subplot_titles=(f"{sym} Price & EMAs", "ATR %")
+    subplot_titles=(f"{sym} Price & EMAs ({interval})", "ATR %")
 )
 
 # Price chart
@@ -358,8 +562,9 @@ if "atr_pct" in cand.columns:
         line=dict(color="#ffa500", width=1),
         fill="tozeroy"
     ), row=2, col=1)
-    # Add filter threshold line (0.2%)
-    fig.add_hline(y=0.2, line_dash="dash", line_color="gray", annotation_text="Filter: 0.2%", row=2, col=1)
+    # Add filter threshold line from config
+    fig.add_hline(y=config_atr_filter * 100, line_dash="dash", line_color="gray", 
+                  annotation_text=f"Filter: {config_atr_filter*100:.2f}%", row=2, col=1)
 
 fig.update_layout(
     height=600, 
@@ -368,13 +573,20 @@ fig.update_layout(
 )
 st.plotly_chart(fig, use_container_width=True)
 
-# Signal markers
+# Signal markers with trend info
 st.subheader("📊 Recent Signals")
 
-# Show last 30 candles with signals
-recent = cand.tail(30)[["ts_close", "close", "ema_fast", "ema_slow", "atr_pct", "signal", "pos_state"]].copy()
+# Show last 30 candles with signals - include trend if available
+cols_to_show = ["ts_close", "close", "ema_fast", "ema_slow", "atr_pct", "signal", "pos_state"]
+col_names = ["Time", "Close", "EMA Fast", "EMA Slow", "ATR %", "Signal", "Position"]
+
+if "trend" in cand.columns:
+    cols_to_show.insert(6, "trend")
+    col_names.insert(6, "Trend")
+
+recent = cand.tail(30)[cols_to_show].copy()
 recent["atr_pct"] = (recent["atr_pct"] * 100).round(3)
-recent.columns = ["Time", "Close", "EMA Fast", "EMA Slow", "ATR %", "Signal", "Position"]
+recent.columns = col_names
 
 # Color signals
 def highlight_signal(val):
@@ -384,10 +596,22 @@ def highlight_signal(val):
         return "background-color: #aa0000; color: white"
     return ""
 
-st.dataframe(
-    recent.style.applymap(highlight_signal, subset=["Signal"]),
-    use_container_width=True
-)
+def highlight_trend(val):
+    if val == "BULL":
+        return "color: #00ff00"
+    elif val == "BEAR":
+        return "color: #ff6666"
+    return ""
+
+style_subsets = {"Signal": highlight_signal}
+if "Trend" in recent.columns:
+    style_subsets["Trend"] = highlight_trend
+
+styled_df = recent.style
+for col, func in style_subsets.items():
+    styled_df = styled_df.applymap(func, subset=[col])
+
+st.dataframe(styled_df, use_container_width=True)
 
 st.divider()
 
@@ -455,4 +679,4 @@ else:
     st.info("No trades yet.")
 
 st.divider()
-st.caption("💡 Tip: Set `execution.dry_run: false` in config.yaml only after you verify entries/exits + stop/TP behavior in dry-run mode.")
+st.caption(f"💡 Bot running: **{', '.join(config_symbols)}** @ **{config_interval}** | Set `execution.dry_run: false` in config.yaml only after validating behavior.")
