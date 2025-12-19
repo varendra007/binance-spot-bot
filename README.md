@@ -4,13 +4,15 @@ A trend-following spot trading bot for Binance testnet using EMA crossovers and 
 
 ## Features
 
-- ✅ **EMA Crossover Strategy** - EMA(9)/EMA(21) with ATR volatility filter
-- ✅ **Portfolio Allocation** - Prevents all-in trades, supports parallel BTC+ETH
+- ✅ **EMA Crossover + Regime Entry** - EMA(9)/EMA(21) with regime-based entries
+- ✅ **Portfolio Allocation** - Prevents all-in trades, supports parallel positions
+- ✅ **Entry Sorting** - Prioritizes best opportunities when capital is limited
 - ✅ **Cash Tracking** - Proper equity and exposure management
 - ✅ **State Persistence** - Resume after restart without losing positions
 - ✅ **Candle Backfill** - Indicators ready immediately on startup
 - ✅ **Risk Management** - Per-trade risk, daily loss limits, cooldowns
 - ✅ **Live Dashboard** - Streamlit visualization
+- ✅ **Backtesting** - Independent backtest engine with results dashboard
 
 ## Setup Instructions
 
@@ -45,6 +47,18 @@ python -m src.main_testnet
 ```bash
 streamlit run src/dashboard.py
 ```
+
+### 5. Backtest before going live (recommended)
+
+```bash
+# Run backtest on last 30 days
+python -m src.backtest --days 30 --save
+
+# View results
+streamlit run src/backtest_dashboard.py
+```
+
+See [BACKTESTING.md](BACKTESTING.md) for complete guide.
 
 ## Configuration
 

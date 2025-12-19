@@ -1,0 +1,15 @@
+{
+  "strategy": "grid",
+  "params": {
+    "spacing": 0.003,
+    "profit": 0.003,
+    "grids": 8
+  },
+  "return_pct": 82.25217410218363,
+  "monthly_est": 82.25217410218363,
+  "max_dd": 11.72587540188646,
+  "total_trades": 470,
+  "grid_trades": 455,
+  "win_rate": 96.80851063829788,
+  "profit_factor": 0.9706970553024957
+}

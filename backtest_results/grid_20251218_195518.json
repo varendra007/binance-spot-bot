@@ -1,0 +1,37 @@
+{
+  "strategy": "grid",
+  "strategy_type": "grid",
+  "symbol": "BTCUSDT,ETHUSDT",
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "interval": "15m",
+  "period": "30 days",
+  "params": {
+    "spacing": 0.003,
+    "profit": 0.003,
+    "grids": 8,
+    "pos_size": 0.06
+  },
+  "starting_equity": 200.0,
+  "starting": 200.0,
+  "ending_equity": 365.15447580488325,
+  "ending": 365.15447580488325,
+  "return_pct": 82.57723790244162,
+  "total_return_pct": 82.57723790244162,
+  "monthly_est": 82.57723790244162,
+  "monthly_est_pct": 82.57723790244162,
+  "max_dd": 12.596978357157763,
+  "max_drawdown_pct": 12.596978357157763,
+  "total_trades": 358,
+  "grid_trades": 343,
+  "close_trades": 15,
+  "win_rate": 95.81005586592178,
+  "avg_win": 0.0203291048705247,
+  "avg_loss": -0.5727330053057392,
+  "profit_factor": 0.8116502111797188,
+  "total_fees": 11.163956498024355,
+  "grid_pnl": 6.972882970589972,
+  "close_pnl": -8.590995079586087
+}

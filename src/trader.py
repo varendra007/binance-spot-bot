@@ -117,7 +117,7 @@ class Trader:
         self.last_price: dict[str, float] = {s: 0.0 for s in cfg["symbols"]}
 
         self.pos = {
-            s: {"state": "FLAT", "qty": 0.0, "entry": None, "stop": None, "tp": None}
+            s: {"state": "FLAT", "qty": 0.0, "entry": None, "stop": None, "tp": None, "trail_stop": None}
             for s in cfg["symbols"]
         }
         self.cooldown = {s: 0 for s in cfg["symbols"]}
@@ -328,6 +328,46 @@ class Trader:
         if p["state"] != "LONG" or not p["entry"] or p["qty"] <= 0:
             return 0.0
         return (last_price - p["entry"]) * p["qty"]
+    
+    def _get_candle_count(self, sym: str) -> int:
+        """Get the current number of candles in the buffer for a symbol."""
+        return len(self.frames.get(sym, pd.DataFrame()))
+    
+    def _check_fee_aware_edge(self, sym: str, price: float, atr: float, s_cfg: dict) -> bool:
+        """
+        Check if expected move (based on trailing stop) is large enough to cover fees + slippage.
+        Returns True if edge > min_edge_bps, False otherwise.
+        """
+        fees_cfg = self.cfg.get("fees", {})
+        min_edge_bps = fees_cfg.get("min_edge_bps", 0)
+        
+        if min_edge_bps <= 0:
+            return True  # Disabled
+        
+        if atr is None or atr <= 0 or price <= 0:
+            return False
+        
+        # Expected move = trailing stop distance (how far price can move before we exit)
+        trail_mult = s_cfg.get("atr_trail_mult", 2.5)
+        expected_move = trail_mult * atr
+        
+        # Convert to basis points
+        expected_move_bps = (expected_move / price) * 10000
+        
+        # Total cost = taker fee (entry) + taker fee (exit) + slippage (entry) + slippage (exit)
+        taker_bps = fees_cfg.get("taker_bps", 10)
+        slippage_bps = fees_cfg.get("slippage_bps", 3)
+        total_cost_bps = (taker_bps * 2) + (slippage_bps * 2)  # Round trip
+        
+        # Edge = expected move - costs
+        edge_bps = expected_move_bps - total_cost_bps
+        
+        if edge_bps < min_edge_bps:
+            logger.debug(f"   {sym}: Fee-aware edge check failed: expected_move={expected_move_bps:.1f}bps, costs={total_cost_bps:.1f}bps, edge={edge_bps:.1f}bps < {min_edge_bps}bps")
+            return False
+        
+        logger.debug(f"   {sym}: Fee-aware edge check passed: expected_move={expected_move_bps:.1f}bps, costs={total_cost_bps:.1f}bps, edge={edge_bps:.1f}bps >= {min_edge_bps}bps")
+        return True
 
     def _queue_entry(self, candidate: EntryCandidate):
         """Add an entry candidate to the pending queue."""
@@ -353,10 +393,22 @@ class Trader:
         for i, c in enumerate(self.pending_entries):
             logger.info(f"   #{i+1}: {c.symbol} (score: {c.score:.3f}, type: {c.entry_type})")
         
+        # Get quality threshold
+        s_cfg = self.cfg["strategy"]
+        min_quality = s_cfg.get("min_entry_quality", 0)
+        # Handle both old format (0-100) and new format (0-1)
+        if min_quality > 1.0:
+            min_quality = min_quality / 100.0  # Convert 0-100 to 0-1
+        
         # Process entries in order
         executed = []
         for candidate in self.pending_entries:
             sym = candidate.symbol
+            
+            # Quality threshold check (skip low-quality entries)
+            if min_quality > 0 and candidate.score < min_quality:
+                logger.info(f"⏭️  {sym}: Skipped - low quality (score: {candidate.score:.3f} < {min_quality:.3f})")
+                continue
             
             # Re-check if we can still trade (conditions may have changed)
             can_trade, reason = self._can_trade(sym)
@@ -410,9 +462,10 @@ class Trader:
             logger.debug(f"⏸️  {sym}: Cooldown active, {self.cooldown[sym]} candles remaining")
 
         s_cfg = self.cfg["strategy"]
-        out = compute(df, s_cfg["ema_fast"], s_cfg["ema_slow"], s_cfg["atr_len"])
+        adx_len = s_cfg.get("adx_len", 14)
+        out = compute(df, s_cfg["ema_fast"], s_cfg["ema_slow"], s_cfg["atr_len"], adx_len)
         if out is None:
-            logger.debug(f"⏳ {sym}: Not enough data for indicators (need {max(s_cfg['ema_slow'], s_cfg['atr_len']) + 3} candles)")
+            logger.debug(f"⏳ {sym}: Not enough data for indicators (need {max(s_cfg['ema_slow'], s_cfg['atr_len'], adx_len) + 3} candles)")
             self._save_state()
             return
 
@@ -424,6 +477,7 @@ class Trader:
         a = out["atr"]
         atr_pct = out["atr_pct"]
         ema_diff = out["ema_diff"]
+        adx_val = out.get("adx")
 
         # === REGIME TRACKING ===
         old_trend = self.current_trend.get(sym, "UNKNOWN")
@@ -444,41 +498,85 @@ class Trader:
         can_trade, cant_trade_reason = self._can_trade(sym)
         
         # ATR filter check
-        atr_filter = s_cfg["atr_pct_filter"]
+        atr_filter = s_cfg.get("atr_pct_filter", 0.001)
         atr_filter_pass = (a is not None and atr_pct is not None and atr_pct >= atr_filter)
+        
+        # ADX filter check (trend strength)
+        adx_min = s_cfg.get("adx_min", 0)  # 0 = disabled
+        adx_filter_pass = (adx_min <= 0) or (adx_val is not None and adx_val >= adx_min)
 
         # === DETAILED DEBUG LOG (why no trade) ===
         logger.info(
             f"📊 {sym} | Price: ${price:.2f} | Trend: {trend} | Signal: {sig} | "
             f"EMA: {out['ema_fast']:.4f}/{out['ema_slow']:.4f} (diff: {ema_diff:.4f})"
         )
+        # Safe ADX formatting
+        adx_str = f"{adx_val:.1f}" if adx_val is not None else "NA"
+        
         logger.info(
             f"   ATR%: {atr_pct*100 if atr_pct else 0:.3f}% (filter: {atr_filter*100:.3f}%, pass: {atr_filter_pass}) | "
+            f"ADX: {adx_str} (min: {adx_min}, pass: {adx_filter_pass}) | "
             f"Position: {p['state']} | Regime: {current_regime} (last_traded: {last_traded_regime})"
         )
         logger.info(
             f"   Equity: ${equity:.2f} | Cash: ${self.cash_usdt:.2f} | uPnL: ${unreal:.2f} | "
             f"can_trade: {can_trade} ({cant_trade_reason})"
         )
+        
+        # === UPDATE TRAILING STOP ===
+        if p["state"] == "LONG" and a is not None:
+            trail_mult = s_cfg.get("atr_trail_mult", 0)
+            if trail_mult > 0:
+                new_trail = price - (trail_mult * a)
+                current_trail = p.get("trail_stop") or 0
+                if new_trail > current_trail:
+                    self.pos[sym]["trail_stop"] = new_trail
+                    logger.debug(f"   {sym}: Trail stop updated to ${new_trail:.4f}")
 
         # === EXIT LOGIC ===
         # IMPORTANT: Do NOT apply ATR% filter to exits - we always want to exit when signaled
         if p["state"] == "LONG":
             stop_hit = price <= float(p["stop"])
-            tp_hit = price >= float(p["tp"])
-            # Use cross_down for exits (not filtered by ATR)
-            cross_exit = cross_down
-
-            if stop_hit or tp_hit or cross_exit:
-                reason = "STOP" if stop_hit else ("TAKE_PROFIT" if tp_hit else "CROSS_EXIT")
-                logger.info(f"🚪 {sym}: Exit condition triggered - {reason}")
-                await self._exit(sym, price, reason)
-                self.cooldown[sym] = self.cfg["risk"]["cooldown_candles"]
-                logger.info(f"⏸️  {sym}: Cooldown activated for {self.cooldown[sym]} candles")
-                unreal = 0.0
-                # Reset last_traded_regime so we can trade again in this regime if it continues
-                # Actually no - we want to wait for next regime or crossover
-                # self.last_traded_regime_id[sym] = current_regime  # Don't reset
+            
+            # Trailing stop check
+            trail_stop = p.get("trail_stop") or 0
+            trail_hit = (trail_stop > 0 and price <= trail_stop)
+            
+            # Fixed TP check (only if atr_tp_mult > 0)
+            tp_mult = s_cfg.get("atr_tp_mult", 0)
+            tp_hit = (tp_mult > 0 and p["tp"] and price >= float(p["tp"]))
+            
+            # Cross exit (can be disabled to reduce churn)
+            disable_cross_exit = s_cfg.get("disable_cross_exit", False)
+            cross_exit = (not disable_cross_exit) and cross_down
+            
+            # Min hold candles check (prevent immediate exits)
+            min_hold = s_cfg.get("min_hold_candles", 0)
+            entry_candle = p.get("entry_candle", 0)
+            candles_held = self._get_candle_count(sym) - entry_candle if entry_candle > 0 else 0
+            min_hold_pass = (min_hold <= 0) or (candles_held >= min_hold)
+            
+            # Only exit if min hold passed (unless it's a stop loss)
+            if (stop_hit or trail_hit or tp_hit or (cross_exit and min_hold_pass)):
+                if stop_hit:
+                    reason = "STOP"
+                elif trail_hit:
+                    reason = "TRAIL_STOP"
+                elif tp_hit:
+                    reason = "TAKE_PROFIT"
+                elif cross_exit:
+                    reason = "CROSS_EXIT"
+                else:
+                    reason = "UNKNOWN"
+                
+                if not min_hold_pass and not (stop_hit or trail_hit):
+                    logger.debug(f"⏸️  {sym}: Exit blocked - min_hold_candles ({candles_held}/{min_hold})")
+                else:
+                    logger.info(f"🚪 {sym}: Exit condition triggered - {reason} (held {candles_held} candles)")
+                    await self._exit(sym, price, reason)
+                    self.cooldown[sym] = self.cfg["risk"]["cooldown_candles"]
+                    logger.info(f"⏸️  {sym}: Cooldown activated for {self.cooldown[sym]} candles")
+                    unreal = 0.0
 
         # === ENTRY LOGIC with REGIME ENTRY + QUEUE ===
         if p["state"] == "FLAT":
@@ -499,20 +597,35 @@ class Trader:
                 # Apply ATR filter only to entries
                 if not atr_filter_pass:
                     logger.info(f"🔇 {sym}: {entry_type} filtered by ATR% ({atr_pct*100 if atr_pct else 0:.3f}% < {atr_filter*100:.3f}%)")
-                elif not can_trade:
-                    logger.info(f"⛔ {sym}: {entry_type} blocked - {cant_trade_reason}")
+                # Apply ADX filter (trend strength)
+                elif not adx_filter_pass:
+                    adx_display = f"{adx_val:.1f}" if adx_val is not None else "NA"
+                    logger.info(f"🔇 {sym}: {entry_type} filtered by ADX ({adx_display} < {adx_min})")
+                # Apply EMA spread filter (avoid weak signals)
+                elif a is not None and price > 0:
+                    ema_diff_pct = abs(ema_diff) / price
+                    min_ema_diff = s_cfg.get("min_ema_diff_pct", 0)
+                    if min_ema_diff > 0 and ema_diff_pct < min_ema_diff:
+                        logger.info(f"🔇 {sym}: {entry_type} filtered by EMA spread ({ema_diff_pct*100:.3f}% < {min_ema_diff*100:.3f}%)")
+                    # Apply fee-aware edge filter (expected move must cover costs)
+                    elif not self._check_fee_aware_edge(sym, price, a, s_cfg):
+                        logger.info(f"🔇 {sym}: {entry_type} filtered by fee-aware edge (expected move < costs)")
+                    elif not can_trade:
+                        logger.info(f"⛔ {sym}: {entry_type} blocked - {cant_trade_reason}")
+                    else:
+                        # Queue this entry for sorted processing
+                        candidate = EntryCandidate(
+                            symbol=sym,
+                            price=price,
+                            atr=a,
+                            atr_pct=atr_pct,
+                            ema_diff=ema_diff,
+                            entry_type=entry_type,
+                            regime_id=current_regime
+                        )
+                        self._queue_entry(candidate)
                 else:
-                    # Queue this entry for sorted processing
-                    candidate = EntryCandidate(
-                        symbol=sym,
-                        price=price,
-                        atr=a,
-                        atr_pct=atr_pct,
-                        ema_diff=ema_diff,
-                        entry_type=entry_type,
-                        regime_id=current_regime
-                    )
-                    self._queue_entry(candidate)
+                    logger.debug(f"   {sym}: {entry_type} skipped - missing ATR or price data")
             else:
                 # Log why no entry
                 if trend == "BEAR":
@@ -573,7 +686,14 @@ class Trader:
         stop_dist = max(atr_stop, min_stop_dist)
         
         stop = price - stop_dist
-        tp = price + s["atr_tp_mult"] * atr_val
+        
+        # TP: 0 means disabled (use trailing stop instead)
+        tp_mult = s.get("atr_tp_mult", 0)
+        tp = price + (tp_mult * atr_val) if tp_mult > 0 else None
+        
+        # Initial trailing stop
+        trail_mult = s.get("atr_trail_mult", 0)
+        trail_stop = price - (trail_mult * atr_val) if trail_mult > 0 else None
 
         equity = self._compute_equity()
         risk_usdt = equity * r["risk_pct_per_trade"]
@@ -582,7 +702,10 @@ class Trader:
         logger.info(f"  Equity: ${equity:.2f} | Cash: ${self.cash_usdt:.2f}")
         logger.info(f"  Risk: ${risk_usdt:.2f} ({r['risk_pct_per_trade']*100:.2f}% of equity)")
         logger.info(f"  Stop: ${stop:.2f} (distance: ${stop_dist:.2f}, {stop_dist/price*100:.3f}%)")
-        logger.info(f"  Take Profit: ${tp:.2f}")
+        if tp:
+            logger.info(f"  Take Profit: ${tp:.2f}")
+        if trail_stop:
+            logger.info(f"  Trail Stop: ${trail_stop:.2f} (mult: {trail_mult}x ATR)")
         
         # Risk-based notional calculation
         qty_base_raw = risk_usdt / stop_dist
@@ -670,9 +793,20 @@ class Trader:
             # In live mode, cash is deducted by the exchange
             self.cash_usdt -= actual_notional
 
-        self.pos[sym] = {"state": "LONG", "qty": float(qty_base), "entry": float(price), "stop": float(stop), "tp": float(tp)}
+        # Track entry candle for min_hold_candles check
+        entry_candle = self._get_candle_count(sym)
+        
+        self.pos[sym] = {
+            "state": "LONG", 
+            "qty": float(qty_base), 
+            "entry": float(price), 
+            "stop": float(stop), 
+            "tp": float(tp) if tp else None,
+            "trail_stop": float(trail_stop) if trail_stop else None,
+            "entry_candle": entry_candle  # Track when we entered for min_hold check
+        }
         self.trades_today += 1
-        logger.info(f"✅ {sym}: Position opened | Trades today: {self.trades_today}")
+        logger.info(f"✅ {sym}: Position opened | Trades today: {self.trades_today} | Entry candle: {entry_candle}")
 
         # Trade log
         _, trades_path, _ = self._paths(sym)
@@ -736,5 +870,5 @@ class Trader:
             "cash_after": self.cash_usdt,
         }, TRADE_FIELDS)
 
-        self.pos[sym] = {"state": "FLAT", "qty": 0.0, "entry": None, "stop": None, "tp": None}
+        self.pos[sym] = {"state": "FLAT", "qty": 0.0, "entry": None, "stop": None, "tp": None, "trail_stop": None, "entry_candle": None}
         self._save_state()

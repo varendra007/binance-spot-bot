@@ -1,0 +1,18 @@
+{
+  "symbol": "XRPUSDT,BNBUSDT",
+  "interval": "1h",
+  "period": "2025-11-18 - 2025-12-18",
+  "total_days": 31,
+  "total_candles": 1440,
+  "starting_equity": 200.0,
+  "ending_equity": 203.68997232264041,
+  "total_return_pct": 1.8449861613202074,
+  "total_return_pct_after_fees": 1.8449861613202074,
+  "max_drawdown_pct": 2.704979856224939,
+  "total_trades": 10,
+  "avg_trades_per_day": 0.3225806451612903,
+  "win_rate": 40.0,
+  "profit_factor": 1.5845077029664199,
+  "sharpe_ratio": 1.6088584330061613,
+  "total_fees_paid": 1.3948991078454867
+}
