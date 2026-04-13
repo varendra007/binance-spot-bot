@@ -1,0 +1,161 @@
+2025-12-19 12:06:34,470 - __main__ - INFO - Binance Crypto Trading Bot Started
+2025-12-19 12:06:34,470 - __main__ - INFO - Using Testnet: True
+2025-12-19 12:06:34,470 - __main__ - INFO - Strategy: rsi_mean_reversion
+2025-12-19 12:06:34,470 - __main__ - INFO - Symbol: BTCUSDT
+2025-12-19 12:06:34,470 - __main__ - INFO - 
+============================================================
+2025-12-19 12:06:34,470 - __main__ - INFO - RUNNING BACKTEST
+2025-12-19 12:06:34,470 - __main__ - INFO - ============================================================
+
+2025-12-19 12:06:36,748 - Backtester - INFO - Running backtest with 1000 candles, initial equity: $1000
+2025-12-19 12:06:37,056 - __main__ - INFO - Total Trades: 2
+2025-12-19 12:06:37,056 - __main__ - INFO - Win Rate: 0.0%
+2025-12-19 12:06:37,056 - __main__ - INFO - Profit Factor: 0.00
+2025-12-19 12:06:37,056 - __main__ - INFO - Total Return: -0.42%
+2025-12-19 12:06:37,056 - __main__ - INFO - Max Drawdown: -0.21%
+2025-12-19 12:06:37,056 - __main__ - INFO - Sharpe Ratio: 0.00
+2025-12-19 12:06:37,056 - __main__ - WARNING - Backtest results not promising. Skipping paper trading.
+2025-12-19 12:06:37,056 - __main__ - WARNING - Profit Factor: 0.00 (need > 1.5)
+2025-12-19 12:06:37,056 - __main__ - WARNING - Win Rate: 0.0% (need > 50%)
+2025-12-19 12:09:18,044 - __main__ - INFO - Binance Crypto Trading Bot Started (IMPROVED VERSION)
+2025-12-19 12:09:18,044 - __main__ - INFO - Using Testnet: True
+2025-12-19 12:09:18,044 - __main__ - INFO - Strategy: rsi_mean_reversion_improved
+2025-12-19 12:09:18,044 - __main__ - INFO - Symbol: BTCUSDT
+2025-12-19 12:09:18,044 - __main__ - INFO - 
+============================================================
+2025-12-19 12:09:18,044 - __main__ - INFO - RUNNING BACKTEST (IMPROVED PARAMETERS)
+2025-12-19 12:09:18,044 - __main__ - INFO - ============================================================
+
+2025-12-19 12:09:22,563 - Backtester - INFO - Running backtest with 1000 candles, initial equity: $1000
+2025-12-19 12:09:22,946 - __main__ - INFO - Total Trades: 5
+2025-12-19 12:09:22,946 - __main__ - INFO - Winning Trades: 2
+2025-12-19 12:09:22,946 - __main__ - INFO - Losing Trades: 3
+2025-12-19 12:09:22,946 - __main__ - INFO - Win Rate: 40.0%
+2025-12-19 12:09:22,946 - __main__ - INFO - Profit Factor: 1.23
+2025-12-19 12:09:22,946 - __main__ - INFO - Total Return: 0.11%
+2025-12-19 12:09:22,946 - __main__ - INFO - Max Drawdown: -0.32%
+2025-12-19 12:09:22,946 - __main__ - INFO - Sharpe Ratio: -20.24
+2025-12-19 12:09:22,946 - __main__ - WARNING - 
+⚠ Backtest results need improvement.
+2025-12-19 12:09:22,946 - __main__ - WARNING - Try adjusting parameters in Config class:
+2025-12-19 12:09:22,946 - __main__ - WARNING -   - RISK_PER_TRADE (try 0.5% instead of 1%)
+2025-12-19 12:09:22,946 - __main__ - WARNING -   - STOP_LOSS_PCT (try 1% instead of 1.5%)
+2025-12-19 12:09:22,946 - __main__ - WARNING -   - TAKE_PROFIT_PCT (try 2% instead of 3%)
+2025-12-19 12:09:22,946 - __main__ - WARNING -   - Or try different strategy: EMAMomentumImproved
+2025-12-19 12:10:04,485 - __main__ - INFO - Binance Crypto Trading Bot Started (IMPROVED VERSION)
+2025-12-19 12:10:04,486 - __main__ - INFO - Using Testnet: True
+2025-12-19 12:10:04,486 - __main__ - INFO - Strategy: rsi_mean_reversion_improved
+2025-12-19 12:10:04,486 - __main__ - INFO - Symbol: BTCUSDT
+2025-12-19 12:10:04,486 - __main__ - INFO - 
+============================================================
+2025-12-19 12:10:04,486 - __main__ - INFO - RUNNING BACKTEST (IMPROVED PARAMETERS)
+2025-12-19 12:10:04,486 - __main__ - INFO - ============================================================
+
+2025-12-19 12:10:06,592 - Backtester - INFO - Running backtest with 1000 candles, initial equity: $1000
+2025-12-19 12:10:07,009 - __main__ - INFO - Total Trades: 5
+2025-12-19 12:10:07,009 - __main__ - INFO - Winning Trades: 2
+2025-12-19 12:10:07,009 - __main__ - INFO - Losing Trades: 3
+2025-12-19 12:10:07,009 - __main__ - INFO - Win Rate: 40.0%
+2025-12-19 12:10:07,009 - __main__ - INFO - Profit Factor: 1.23
+2025-12-19 12:10:07,009 - __main__ - INFO - Total Return: 0.11%
+2025-12-19 12:10:07,009 - __main__ - INFO - Max Drawdown: -0.32%
+2025-12-19 12:10:07,009 - __main__ - INFO - Sharpe Ratio: -20.24
+2025-12-19 12:10:07,009 - __main__ - WARNING - 
+⚠ Backtest results need improvement.
+2025-12-19 12:10:07,009 - __main__ - WARNING - Try adjusting parameters in Config class:
+2025-12-19 12:10:07,009 - __main__ - WARNING -   - RISK_PER_TRADE (try 0.5% instead of 1%)
+2025-12-19 12:10:07,009 - __main__ - WARNING -   - STOP_LOSS_PCT (try 1% instead of 1.5%)
+2025-12-19 12:10:07,009 - __main__ - WARNING -   - TAKE_PROFIT_PCT (try 2% instead of 3%)
+2025-12-19 12:10:07,009 - __main__ - WARNING -   - Or try different strategy: EMAMomentumImproved
+2025-12-19 12:11:38,596 - __main__ - INFO - Binance Crypto Trading Bot Started (ULTRA IMPROVED VERSION)
+2025-12-19 12:11:38,596 - __main__ - INFO - Using Testnet: True
+2025-12-19 12:11:38,596 - __main__ - INFO - Strategy: rsi_ultra_aggressive
+2025-12-19 12:11:38,596 - __main__ - INFO - Symbol: BTCUSDT
+2025-12-19 12:11:38,596 - __main__ - INFO - 
+============================================================
+2025-12-19 12:11:38,596 - __main__ - INFO - RUNNING BACKTEST (ULTRA AGGRESSIVE TUNING)
+2025-12-19 12:11:38,596 - __main__ - INFO - ============================================================
+
+2025-12-19 12:11:42,047 - __main__ - INFO - 
+--- Testing RSI Ultra Aggressive ---
+2025-12-19 12:11:42,048 - Backtester - INFO - Running backtest with 1000 candles, initial equity: $1000
+2025-12-19 12:11:42,398 - __main__ - INFO - Total Trades: 50
+2025-12-19 12:11:42,398 - __main__ - INFO - Winning: 14 | Losing: 36
+2025-12-19 12:11:42,398 - __main__ - INFO - Win Rate: 28.0%
+2025-12-19 12:11:42,398 - __main__ - INFO - Profit Factor: 0.69
+2025-12-19 12:11:42,398 - __main__ - INFO - Return: -1.20%
+2025-12-19 12:11:42,398 - __main__ - INFO - 
+--- Testing EMA Ultra Aggressive ---
+2025-12-19 12:11:42,398 - Backtester - INFO - Running backtest with 1000 candles, initial equity: $1000
+2025-12-19 12:11:42,500 - __main__ - INFO - Total Trades: 25
+2025-12-19 12:11:42,501 - __main__ - INFO - Winning: 11 | Losing: 14
+2025-12-19 12:11:42,501 - __main__ - INFO - Win Rate: 44.0%
+2025-12-19 12:11:42,501 - __main__ - INFO - Profit Factor: 1.39
+2025-12-19 12:11:42,501 - __main__ - INFO - Return: 0.60%
+2025-12-19 12:11:42,501 - __main__ - INFO - 
+============================================================
+2025-12-19 12:11:42,501 - __main__ - INFO - BEST STRATEGY: EMA Ultra Aggressive
+2025-12-19 12:11:42,501 - __main__ - INFO - ============================================================
+2025-12-19 12:11:42,501 - __main__ - INFO - Total Trades: 25
+2025-12-19 12:11:42,501 - __main__ - INFO - Win Rate: 44.0%
+2025-12-19 12:11:42,501 - __main__ - INFO - Profit Factor: 1.39
+2025-12-19 12:11:42,501 - __main__ - INFO - Total Return: 0.60%
+2025-12-19 12:11:42,501 - __main__ - INFO - Max Drawdown: -0.65%
+2025-12-19 12:11:42,501 - __main__ - INFO - 
+⚠️  DECENT - Ready for paper trading to validate live
+2025-12-19 12:14:48,241 - __main__ - INFO - Binance Crypto Trading Bot Started (FINAL OPTIMIZED VERSION)
+2025-12-19 12:14:48,242 - __main__ - INFO - Using Testnet: True
+2025-12-19 12:14:48,242 - __main__ - INFO - Strategy: ema_optimized
+2025-12-19 12:14:48,242 - __main__ - INFO - Symbol: BTCUSDT
+2025-12-19 12:14:48,242 - __main__ - INFO - 
+============================================================
+2025-12-19 12:14:48,242 - __main__ - INFO - RUNNING BACKTEST (OPTIMIZED EMA STRATEGY)
+2025-12-19 12:14:48,242 - __main__ - INFO - ============================================================
+
+2025-12-19 12:14:49,964 - Backtester - INFO - Running backtest with 1000 candles, initial equity: $1000
+2025-12-19 12:14:50,459 - __main__ - INFO - Total Trades: 24
+2025-12-19 12:14:50,459 - __main__ - INFO - Winning Trades: 7
+2025-12-19 12:14:50,459 - __main__ - INFO - Losing Trades: 17
+2025-12-19 12:14:50,460 - __main__ - INFO - Win Rate: 29.2%
+2025-12-19 12:14:50,460 - __main__ - INFO - Profit Factor: 0.63
+2025-12-19 12:14:50,460 - __main__ - INFO - Total Return: -0.99%
+2025-12-19 12:14:50,460 - __main__ - INFO - Max Drawdown: -1.31%
+2025-12-19 12:14:50,460 - __main__ - INFO - Sharpe Ratio: -16.92
+2025-12-19 12:14:50,460 - __main__ - INFO - 
+============================================================
+2025-12-19 12:14:50,460 - __main__ - WARNING - ⚠️  Still below optimal - paper trading will show real performance
+2025-12-19 12:14:50,460 - __main__ - WARNING - Market conditions may differ from historical data
+2025-12-19 12:28:32,519 - __main__ - INFO - Binance Trading Bot - PRODUCTION VERSION (EMA Ultra Aggressive)
+2025-12-19 12:28:32,519 - __main__ - INFO - Strategy: Proven 44% win rate, 1.39 profit factor
+2025-12-19 12:28:32,519 - __main__ - INFO - ============================================================
+2025-12-19 12:28:34,067 - __main__ - INFO - Total Trades: 25
+2025-12-19 12:28:34,067 - __main__ - INFO - Winning: 11 | Losing: 14
+2025-12-19 12:28:34,067 - __main__ - INFO - Win Rate: 44.0%
+2025-12-19 12:28:34,067 - __main__ - INFO - Profit Factor: 1.39
+2025-12-19 12:28:34,067 - __main__ - INFO - Total Return: 0.60%
+2025-12-19 12:28:34,067 - __main__ - INFO - Max Drawdown: -0.65%
+2025-12-19 12:28:34,067 - __main__ - INFO - ============================================================
+2025-12-19 12:28:34,067 - __main__ - INFO - ✅ READY FOR PAPER TRADING!
+2025-12-19 12:28:34,067 - __main__ - INFO - Strategy is profitable. Move to testnet paper trading.
+2025-12-19 12:29:09,492 - __main__ - INFO - Binance Trading Bot - PRODUCTION VERSION (EMA Ultra Aggressive)
+2025-12-19 12:29:09,492 - __main__ - INFO - Strategy: Proven 44% win rate, 1.39 profit factor
+2025-12-19 12:29:09,492 - __main__ - INFO - ============================================================
+2025-12-19 12:29:10,477 - __main__ - INFO - Total Trades: 24
+2025-12-19 12:29:10,477 - __main__ - INFO - Winning: 3 | Losing: 21
+2025-12-19 12:29:10,477 - __main__ - INFO - Win Rate: 12.5%
+2025-12-19 12:29:10,477 - __main__ - INFO - Profit Factor: 0.25
+2025-12-19 12:29:10,477 - __main__ - INFO - Total Return: -1.68%
+2025-12-19 12:29:10,477 - __main__ - INFO - Max Drawdown: -1.57%
+2025-12-19 12:29:10,478 - __main__ - INFO - ============================================================
+2025-12-19 12:29:10,478 - __main__ - WARNING - ⚠️ Below expected performance. Market conditions vary.
+2025-12-19 12:30:13,080 - __main__ - INFO - Binance Trading Bot - PRODUCTION VERSION (EMA Ultra Aggressive)
+2025-12-19 12:30:13,080 - __main__ - INFO - Strategy: Proven 44% win rate, 1.39 profit factor
+2025-12-19 12:30:13,080 - __main__ - INFO - ============================================================
+2025-12-19 12:30:15,957 - __main__ - INFO - Total Trades: 23
+2025-12-19 12:30:15,957 - __main__ - INFO - Winning: 3 | Losing: 20
+2025-12-19 12:30:15,957 - __main__ - INFO - Win Rate: 13.0%
+2025-12-19 12:30:15,957 - __main__ - INFO - Profit Factor: 0.27
+2025-12-19 12:30:15,957 - __main__ - INFO - Total Return: -1.57%
+2025-12-19 12:30:15,957 - __main__ - INFO - Max Drawdown: -1.47%
+2025-12-19 12:30:15,957 - __main__ - INFO - ============================================================
+2025-12-19 12:30:15,957 - __main__ - WARNING - ⚠️ Below expected performance. Market conditions vary.

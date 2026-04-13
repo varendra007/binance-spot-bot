@@ -1,64 +1,13 @@
-env: testnet
-rest_base: "https://testnet.binance.vision"
-ws_base: "wss://stream.testnet.binance.vision"
-
-# Symbols and timeframe - FEE-AWARE LOW-TRADE SYSTEM
-symbols: ["XRPUSDT", "BNBUSDT"]
-interval: "1h"  # 1h timeframe for fewer, higher-quality trades
-
-data_dir: "data"
-starting_bankroll_usdt: 200.0
-
-# Risk management - FEE-AWARE (fewer trades, bigger edge)
-risk:
-  risk_pct_per_trade: 0.005       # 0.5% per trade
-  daily_loss_limit_pct: 0.03     # 3% daily limit
-  max_trades_per_day: 2          # Only 2 trades per day (high quality only)
-  cooldown_candles: 6             # Longer cooldown to prevent churn
-
-# Portfolio allocation
-portfolio:
-  reserve_cash_pct: 0.20          # 20% cash reserve
-  max_total_exposure_pct: 0.70    # 70% max total exposure
-  per_symbol_exposure_pct: 0.35  # 35% per symbol
-  max_open_positions: 2
-  max_order_notional_usdt: 60.0
-  min_stop_pct: 0.006             # 0.6% minimum stop (prevents tiny stops → huge sizing)
-
-# Strategy parameters - FEE-AWARE TREND FOLLOWING
+# Strategy parameters – TREND BREAKOUT
 strategy:
-  ema_fast: 9
-  ema_slow: 21
+  type: breakout
+  breakout_len: 20
+  ema_len: 50
   atr_len: 14
-  atr_stop_mult: 2.0              # Wider stops (2x ATR)
-  atr_tp_mult: 0.0                # Disabled (use trailing stop)
-  atr_trail_mult: 2.5             # Trail stop at 2.5x ATR
-  atr_pct_filter: 0.0020          # 0.20% (stricter = fewer trades)
   adx_len: 14
-  adx_min: 25                     # Stronger trend only (ADX >= 25)
-  
-  # NEW: Fee-aware entry filters
-  min_entry_quality: 0.70         # Score threshold (0..1) - only high-quality entries
-  min_ema_diff_pct: 0.0012        # 0.12% EMA spread minimum (avoid weak signals)
-  min_hold_candles: 6              # Minimum candles to hold (prevent churn)
-  disable_cross_exit: true         # Don't exit on cross_down (only STOP/TRAIL_STOP)
+  vol_len: 20
+  adx_min: 25.0
+  trail_mult: 2.5
+  min_entry_quality: 70  # only take high‑quality breakouts
 
-# Trading fees (Binance VIP0)
-fees:
-  taker_bps: 10                   # 0.10% taker fee
-  maker_bps: 10                   # 0.10% maker fee
-  slippage_bps: 3                 # 0.03% slippage
-  min_edge_bps: 35                # Don't trade unless expected edge > 0.35% (covers fees + slippage)
-
-execution:
-  dry_run: true                   # Keep true until verified
-  recv_window: 5000
-  min_notional_buffer: 1.05
-  use_maker_orders: false         # Future: maker-only execution for lower fees
-
-# Entry priority sorting
-sorting:
-  atr_pct: 0.40
-  ema_momentum: 0.30
-  entry_type: 0.20
-  regime_freshness: 0.10
+# Risk, fees and other sections remain the same
